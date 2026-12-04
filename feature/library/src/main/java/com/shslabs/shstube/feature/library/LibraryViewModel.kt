@@ -1,0 +1,164 @@
+package com.shslabs.shstube.feature.library
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.shslabs.shstube.core.data.LibraryRepository
+import com.shslabs.shstube.core.download.DownloadManager
+import com.shslabs.shstube.core.download.MediaMerger
+import com.shslabs.shstube.core.media.PlayItem
+import com.shslabs.shstube.core.media.PlayerController
+import com.shslabs.shstube.core.model.ContentType
+import com.shslabs.shstube.core.model.DownloadStatus
+import com.shslabs.shstube.core.model.DownloadTask
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+
+enum class LibraryFilter(val label: String) { ALL("All"), VIDEO("Video"), MUSIC("Music"), PICTURE("Pictures & more") }
+
+data class LibraryUi(
+    val active: List<DownloadTask> = emptyList(),
+    val done: List<DownloadTask> = emptyList(),
+    val filter: LibraryFilter = LibraryFilter.ALL,
+    val query: String = "",
+    val loaded: Boolean = false,
+    /** How far each file was watched (0..1), by file path, from the playback history. */
+    val watched: Map<String, Float> = emptyMap(),
+)
+
+class LibraryViewModel(
+    private val library: LibraryRepository,
+    private val settings: com.shslabs.shstube.core.data.SettingsRepository,
+    private val downloads: DownloadManager,
+    private val player: PlayerController,
+    private val gallery: com.shslabs.shstube.core.data.GalleryRepository,
+    history: com.shslabs.shstube.core.data.PlaybackHistoryRepository,
+) : ViewModel() {
+    val filter = MutableStateFlow(LibraryFilter.ALL)
+    val query = MutableStateFlow("")
+    /** Bumped to look at the disk again (files deleted by another app while QuickTube was in the background). */
+    private val diskCheck = MutableStateFlow(0)
+
+    /** Finished downloads whose file is still on the device; gone ones are listed under Settings → Deleted downloads. */
+    private val present = combine(library.downloads, diskCheck) { all, _ ->
+        all.filter { it.status != DownloadStatus.COMPLETED || File(it.filePath).exists() }
+    }.flowOn(Dispatchers.IO)
+
+    private val watched = history.entries.map { list ->
+        list.filter { it.durationMs > 0 && it.positionMs > 0 }.associate { it.key to (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) }
+    }
+    val speeds: StateFlow<Map<Long, Long>> = downloads.speeds
+
+    val ui: StateFlow<LibraryUi> = combine(present, filter, query, watched) { all, f, q, w ->
+        val visible = all.filter { !it.inVault }
+        val done = visible.filter { it.status == DownloadStatus.COMPLETED }
+            .filter {
+                when (f) {
+                    LibraryFilter.ALL -> true
+                    LibraryFilter.MUSIC -> it.type == ContentType.AUDIO
+                    LibraryFilter.VIDEO -> it.type == ContentType.VIDEO
+                    LibraryFilter.PICTURE -> it.type == ContentType.IMAGE || it.type == ContentType.OTHER
+                }
+            }
+            .filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }
+        LibraryUi(visible.filter { it.status != DownloadStatus.COMPLETED }, done, f, q, true, w)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
+
+    val active = library.downloads.map { l -> l.filter { it.status != DownloadStatus.COMPLETED } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init {
+        player.onPositionSave = { id, pos ->
+            id.removePrefix("dl:").toLongOrNull()?.let { viewModelScope.launch { library.savePosition(it, pos) } }
+        }
+    }
+
+    fun recheckFiles() = diskCheck.update { it + 1 }
+
+    /** Plays [task] with the rest of the visible list of the same kind as the queue. */
+    fun play(task: DownloadTask, audioOnly: Boolean = false) {
+        val list = ui.value.done.filter { it.type == task.type && File(it.filePath).exists() }
+            .ifEmpty { listOf(task) }
+        val index = list.indexOfFirst { it.id == task.id }.coerceAtLeast(0)
+        player.play(list.map { it.toPlayItem() }, index, audioOnly)
+    }
+
+    /** Opens images in the gallery viewer; downloaded video/audio play from their file. */
+    fun open(task: DownloadTask, onMedia: (Long) -> Unit, onFallback: () -> Unit) = viewModelScope.launch {
+        if (task.type != ContentType.IMAGE) {
+            play(task)
+            onFallback()
+            return@launch
+        }
+
+        val id = gallery.mediaIdFor(task.filePath)
+        gallery.load(force = true)
+        // Wait for the scanned image or its Room-backed fallback before navigating to the photo viewer.
+        val loaded = withTimeoutOrNull(8_000) {
+            gallery.library.filterNotNull().first { lib ->
+                lib.complete && lib.items.any { it.path == task.filePath && (id == null || it.id == id) }
+            }
+        }
+        loaded?.items?.firstOrNull { it.path == task.filePath }?.let { onMedia(it.id) }
+    }
+
+    /** Re-adds files already sitting in the download folder (after a reinstall or when copied in). */
+    fun importExisting(done: (Int) -> Unit) = viewModelScope.launch {
+        done(library.importFolder(settings.current().downloadDir))
+    }
+
+    fun delete(ids: List<Long>) = viewModelScope.launch { downloads.remove(ids) }
+    fun toVault(ids: List<Long>) = viewModelScope.launch { library.setVault(ids, true) }
+    fun rename(id: Long, title: String, done: (Boolean) -> Unit) = viewModelScope.launch { done(library.rename(id, title)) }
+    fun pause(id: Long) = downloads.pause(id)
+    fun resume(id: Long) = downloads.resume(id)
+    fun pauseAll() = downloads.pauseAll()
+    fun resumeAll() = downloads.resumeAll()
+
+    fun convertToAudio(task: DownloadTask, done: (Boolean) -> Unit) = viewModelScope.launch {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val src = File(task.filePath)
+                var out = File(src.parentFile, src.nameWithoutExtension + ".m4a")
+                var n = 1
+                while (out.exists() || File(out.parentFile, out.nameWithoutExtension + ".webm").exists()) {
+                    out = File(src.parentFile, src.nameWithoutExtension + " ($n).m4a").also { n++ }
+                }
+                val audio = MediaMerger.extractAudio(src, out)
+                val webm = audio.extension.equals("webm", ignoreCase = true)
+                library.addLocalFile(
+                    task.copy(
+                        id = 0, filePath = audio.absolutePath, mimeType = if (webm) "audio/webm" else "audio/mp4", type = ContentType.AUDIO,
+                        quality = if (webm) "WebM audio" else "M4A",
+                        totalBytes = audio.length(), downloadedBytes = audio.length(), createdAt = System.currentTimeMillis(),
+                        completedAt = System.currentTimeMillis(), audioUrl = null, lastPlayedPositionMs = 0,
+                    ),
+                )
+            }.isSuccess
+        }
+        done(ok)
+    }
+}
+
+fun DownloadTask.toPlayItem() = PlayItem(
+    id = "dl:$id",
+    uri = File(filePath).toURI().toString(),
+    title = title,
+    artist = sourceHost.orEmpty(),
+    artwork = thumbnail,
+    isVideo = type == ContentType.VIDEO,
+    startPositionMs = lastPlayedPositionMs,
+    historyKey = filePath,
+)

@@ -1,0 +1,23 @@
+SHS Tube lets you search, watch and download videos and music from YouTube and other supported sites. Save media for offline playback, listen in the background and manage your local library without creating an account.
+
+Find and save media
+• Search for videos, music, channels and playlists.
+• Paste a link or share one from another app to choose a download format.
+• Download video or audio, with quality options based on the source.
+• Queue downloads, pause and resume transfers, and download playlists in batches.
+• Use the built-in browser to find media on supported web pages.
+
+Watch and listen
+• Play downloaded files and browse photos and videos on your device.
+• Use background audio, picture-in-picture and playback speed controls.
+• Continue listening with notification and lock-screen controls.
+• Resume videos from your previous playback position.
+
+Make it yours
+• Choose a light, dark or AMOLED theme, or follow your system setting.
+• Set the download folder, network limits and number of simultaneous downloads.
+• Organize saved media with search, sharing, renaming and library tools.
+
+SHS Tube is free software licensed under the GNU General Public License, version 3 or later. It uses NewPipe Extractor and yt-dlp to support media extraction. Site availability and formats depend on the source; DRM-protected media is not supported.
+
+Only download content you own or have permission to save, and respect each site's terms. SHS Tube is not affiliated with YouTube, Google or the other supported services.

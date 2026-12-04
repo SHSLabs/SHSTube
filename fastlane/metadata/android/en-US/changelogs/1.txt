@@ -1,0 +1,4 @@
+Prepare SHS Tube for F-Droid packaging.
+• Add English app metadata, the launcher icon and eight screenshots.
+• Exclude Gradle dependency metadata from APKs and app bundles.
+• Retain unsigned release builds when no release signing key is configured.

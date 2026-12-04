@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="16.6667%" android:insetTop="16.6667%"
+    android:insetRight="16.6667%" android:insetBottom="16.6667%">
+    <!-- Preserve the supplied artwork inside the adaptive launcher's safe zone. -->
+    <bitmap android:src="@drawable/shs_app_icon" android:gravity="fill" />
+</inset>
