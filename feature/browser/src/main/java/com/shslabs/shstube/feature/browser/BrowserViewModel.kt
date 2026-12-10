@@ -7,6 +7,10 @@ import com.shslabs.shstube.core.data.BrowserAdBlockRepository
 import com.shslabs.shstube.core.data.BrowserRepository
 import com.shslabs.shstube.core.downloadsheet.DownloadSheetController
 import com.shslabs.shstube.core.downloadsheet.SheetTarget
+import com.shslabs.shstube.core.downloadsheet.sheetTarget
+import com.shslabs.shstube.core.extractor.InstagramFetcher
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.shslabs.shstube.core.extractor.InstagramReader
 import com.shslabs.shstube.core.extractor.PageMedia
 import com.shslabs.shstube.core.extractor.PageMediaParser
@@ -64,6 +68,7 @@ class BrowserViewModel(
     private val repo: BrowserRepository,
     private val sheet: DownloadSheetController,
     private val adBlock: BrowserAdBlockRepository,
+    private val instagram: InstagramFetcher,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(BrowserUi())
     val ui: StateFlow<BrowserUi> = _ui
@@ -102,7 +107,17 @@ class BrowserViewModel(
         android.webkit.CookieManager.getInstance().getCookie(mediaUrl)?.let { put("Cookie", it) }
     }
 
-    fun onPageStarted(url: String) = onNavigated(url)
+    fun onPageStarted(url: String) {
+        onNavigated(url)
+        instagramPageAttempts.remove(url)
+        instagramOpened = null
+        instagramResult = null
+        instagramFailed = null
+        // Public posts need no completed WebView document. The page/session fallback waits for page completion.
+        if (autoDownload && !autoDone && InstagramReader.isSupportedUrl(url)) viewModelScope.launch {
+            if (!autoDone && openInstagram(url, allowPageFetch = false)) autoDone = true
+        }
+    }
 
     fun onUrlChanged(url: String, title: String?) {
         onNavigated(url)
@@ -120,6 +135,10 @@ class BrowserViewModel(
             else {
                 val recent = System.currentTimeMillis() - 3000
                 frames.clear()
+                instagramOpened = null
+                instagramResult = null
+                instagramFailed = null
+                instagramPageAttempts.clear()
                 s.copy(url = url, mainVideo = null, pageMedia = null, pageImage = null, sniffed = s.sniffed.filter { it.seenAt >= recent })
             }
         }
@@ -134,8 +153,9 @@ class BrowserViewModel(
         _ui.update { it.copy(title = title.orEmpty()) }
         if (recordHistory) viewModelScope.launch { repo.recordVisit(title.orEmpty(), url) }
         // Shared or pasted Instagram post: its photos and videos come from the post itself, no need to wait for playback.
-        if (autoDownload && !autoDone && InstagramReader.shortcode(url) != null) viewModelScope.launch {
-            if (!autoDone && openInstagram(url)) autoDone = true
+        if (autoDownload && !autoDone && InstagramReader.isSupportedUrl(url)) viewModelScope.launch {
+            if (autoDone) return@launch
+            if (openInstagram(url)) autoDone = true
             else instagramFailed = url
             maybeAutoDownload()
         }
@@ -144,38 +164,42 @@ class BrowserViewModel(
     /** The Instagram post whose embed couldn't be read: the usual video detection takes over for it. */
     private var instagramFailed: String? = null
 
-    /**
-     * Instagram post, reel or IGTV: reads the post's embed page through the open page (the user's own session) and
-     * offers every item: the video, or each photo and video of a carousel. False when it couldn't be read.
-     */
-    private suspend fun openInstagram(url: String): Boolean {
-        val code = InstagramReader.shortcode(url) ?: return false
-        val fetch = pageFetch ?: return false
-        // Signed in: the app's own API has every item at full size and a photo post's song. Signed out: the embed page.
-        val post = apiFetch?.invoke(InstagramReader.apiUrl(code), InstagramReader.API_HEADERS)?.let { json ->
-            withContext(Dispatchers.Default) { InstagramReader.parseApi(json) }
-        } ?: fetch(InstagramReader.embedUrl(code))?.let { html ->
-            withContext(Dispatchers.Default) { InstagramReader.parseEmbed(html) }
-        } ?: return false
-        val single = post.items.size == 1
-        val photos = post.items.filter { !it.isVideo }.map { it.url }
-        // Photos with a song: also as one video with that song, the way Instagram plays them.
-        val slideshow = post.music?.takeIf { photos.isNotEmpty() }?.let { com.shslabs.shstube.core.downloadsheet.photoPostOptions(photos, it).first() }
-        val options = listOfNotNull(slideshow) + post.items.mapIndexed { i, item ->
-            val n = if (single) "" else " ${i + 1}"
-            val size = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else ""
-            if (item.isVideo) DownloadOption(
-                "ig$i", FormatKind.VIDEO, "Video$n", size.ifBlank { "Video" }, "mp4", "video/mp4", item.url,
-                height = minOf(item.width, item.height).takeIf { it > 0 } ?: 0, thumbnail = item.thumbnail,
-            ) else DownloadOption("ig$i", FormatKind.IMAGE, "Photo$n", size.ifBlank { "Photo" }, "jpg", "image/jpeg", item.url, thumbnail = item.thumbnail)
+    private val instagramLock = Mutex()
+    private val instagramPageAttempts = mutableSetOf<String>()
+    private var instagramOpened: String? = null
+    private var instagramResult: Pair<String, SheetTarget.Direct>? = null
+    private var instagramResultAt = 0L
+
+    /** One coordinated reader attempt per document/session; generic fallback never repeats a failed pair. */
+    private suspend fun openInstagram(url: String, allowPageFetch: Boolean = true): Boolean = instagramLock.withLock {
+        if (!InstagramReader.isSupportedUrl(url)) return@withLock false
+        if (instagramOpened == url) return@withLock true
+        instagramResult?.takeIf { it.first == url && System.currentTimeMillis() - instagramResultAt < 120_000 }?.let {
+            sheet.openDirect(it.second)
+            instagramOpened = url
+            return@withLock true
         }
-        sheet.openDirect(
-            SheetTarget.Direct(
-                title = post.title, pageUrl = url, thumbnail = post.thumbnail, options = options,
-                headers = sessionHeaders(post.items.first().url), items = true,
-            ),
-        )
-        return true
+        val started = System.currentTimeMillis()
+        var post = instagram.read(url)
+        if (post == null && allowPageFetch && instagramPageAttempts.add(url)) {
+            val api = InstagramReader.requestApiUrl(url)
+            post = if (api != null) apiFetch?.invoke(api, InstagramReader.API_HEADERS)?.let { json ->
+                withContext(Dispatchers.Default) { InstagramReader.parseApi(json, InstagramReader.storyId(url)) }
+            } else null
+            if (post == null) post = InstagramReader.requestEmbedUrl(url)?.let { embed ->
+                pageFetch?.invoke(embed)?.let { html -> withContext(Dispatchers.Default) { InstagramReader.parseEmbed(html) } }
+            }
+        }
+        com.shslabs.shstube.core.common.QtLog.i("InstagramTiming",
+            "browser reader ${if (post == null) "miss" else "success"} in ${System.currentTimeMillis() - started} ms")
+        // A navigation during extraction must not reopen the old post's sheet.
+        if (post == null || pathOf(_ui.value.url) != pathOf(url)) return@withLock false
+        val target = post.sheetTarget(url, instagram)
+        instagramResult = url to target
+        instagramResultAt = System.currentTimeMillis()
+        sheet.openDirect(target)
+        instagramOpened = url
+        true
     }
 
     fun onProgress(p: Int, canGoBack: Boolean) = _ui.update { it.copy(progress = p, canGoBack = canGoBack) }
@@ -253,10 +277,11 @@ class BrowserViewModel(
         if (!autoDownload || autoDone) return
         val s = _ui.value
         // An Instagram post is read from the post itself (onPageFinished); the video detection is its fallback.
-        if (InstagramReader.shortcode(s.url) != null && instagramFailed != s.url) return
+        if (InstagramReader.isSupportedUrl(s.url) && instagramFailed != s.url) return
         if (s.pageMedia == null && s.mainVideo == null) return
         autoDone = true
-        download(isNativePage = false)
+        // The coordinated Instagram attempt has already failed; do not repeat it via the manual button path.
+        downloadPlaying(isNativePage = false)
     }
 
     fun toggleBookmark() = viewModelScope.launch { repo.toggleBookmark(_ui.value.title, _ui.value.url) }
@@ -264,8 +289,16 @@ class BrowserViewModel(
     /** Download button: native extraction for supported pages, otherwise the video that is playing. */
     fun download(isNativePage: Boolean) {
         val s = _ui.value
-        if (InstagramReader.shortcode(s.url) != null && pageFetch != null) {
-            viewModelScope.launch { if (!openInstagram(s.url)) downloadPlaying(isNativePage) }
+        if (InstagramReader.isSupportedUrl(s.url)) {
+            // A manual tap is an explicit retry (possibly after sign-in), unlike automatic detection callbacks.
+            instagramOpened = null
+            instagramPageAttempts.remove(s.url)
+            viewModelScope.launch {
+                if (!openInstagram(s.url)) {
+                    instagramFailed = s.url
+                    downloadPlaying(isNativePage)
+                }
+            }
             return
         }
         downloadPlaying(isNativePage)

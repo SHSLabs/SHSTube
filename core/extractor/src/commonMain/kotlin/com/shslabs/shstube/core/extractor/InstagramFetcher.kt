@@ -1,0 +1,78 @@
+package com.shslabs.shstube.core.extractor
+
+import com.shslabs.shstube.core.common.QtLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/** Supplies cookies for the requested origin, never a copied Instagram login cookie for a CDN. */
+interface InstagramSession {
+    fun headersFor(url: String): Map<String, String>
+}
+
+internal expect fun instagramSession(scope: org.koin.core.scope.Scope): InstagramSession
+
+/** The existing reader's bounded HTTP entry point, shared by the sheet and browser. */
+class InstagramFetcher(client: OkHttpClient, private val session: InstagramSession) {
+    private val http = client.newBuilder().callTimeout(8, TimeUnit.SECONDS).followRedirects(false).build()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private data class Key(val api: String, val headers: Map<String, String>)
+    private data class Read(val post: InstagramPost?, val finishedAt: Long)
+    private val reads = linkedMapOf<Key, Deferred<Read>>()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    suspend fun read(url: String): InstagramPost? {
+        val api = InstagramReader.requestApiUrl(url) ?: return null
+        val key = Key(api, session.headersFor(api))
+        // A share, page completion and manual Download can race. They share one bounded read, including misses.
+        val task = synchronized(reads) {
+            reads.entries.removeAll { (_, task) ->
+                task.isCompleted && runCatching {
+                    val read = task.getCompleted()
+                    System.currentTimeMillis() - read.finishedAt > if (read.post == null) 30_000 else 120_000
+                }.getOrDefault(true)
+            }
+            reads[key] ?: scope.async {
+                val started = System.currentTimeMillis()
+                val csrf = key.headers["Cookie"]?.split(';')?.map { it.trim() }
+                    ?.firstOrNull { it.startsWith("csrftoken=") }?.substringAfter('=')
+                val post = get(api, key.headers + InstagramReader.API_HEADERS +
+                    (csrf?.let { mapOf("X-CSRFToken" to it) } ?: emptyMap()) + mapOf(
+                    "Accept" to "application/json", "Referer" to url, "Origin" to "https://www.instagram.com",
+                ))?.let { InstagramReader.parseApi(it, InstagramReader.storyId(url)) }
+                    ?: InstagramReader.requestEmbedUrl(url)?.let { embed ->
+                        get(embed, session.headersFor(embed) + mapOf("Referer" to url, "Accept" to "text/html"))
+                            ?.let(InstagramReader::parseEmbed)
+                    }
+                QtLog.i("InstagramTiming", "reader ${if (post == null) "miss" else "success"} in ${System.currentTimeMillis() - started} ms")
+                Read(post, System.currentTimeMillis())
+            }.also {
+                if (reads.size >= 20) reads.entries.firstOrNull { it.value.isCompleted }?.let { reads.remove(it.key) }
+                reads[key] = it
+            }
+        }
+        return task.await().post
+    }
+
+    /** Called separately for every media origin, including carousel images and separate audio. */
+    fun mediaHeaders(url: String, pageUrl: String): Map<String, String> = mediaHeaders(listOf(url), pageUrl)
+
+    /** A shared request header map may contain cookies only when every participating URL accepts the same ones. */
+    fun mediaHeaders(urls: List<String>, pageUrl: String): Map<String, String> {
+        val scoped = urls.map(session::headersFor)
+        val first = scoped.firstOrNull().orEmpty()
+        return first.filter { (key, value) -> !key.equals("Cookie", ignoreCase = true) || scoped.all { it[key] == value } } + ("Referer" to pageUrl)
+    }
+
+    private fun get(url: String, headers: Map<String, String>): String? = try {
+        val request = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        http.newCall(request).execute().use { response -> if (response.isSuccessful) response.body.string() else null }
+    } catch (_: java.io.IOException) {
+        null
+    }
+}

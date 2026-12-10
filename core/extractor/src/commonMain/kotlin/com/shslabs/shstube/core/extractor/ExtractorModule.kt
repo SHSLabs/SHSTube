@@ -19,6 +19,8 @@ val extractorModule = module {
     single { NewPipeMediaExtractor(get(), Locale.getDefault().language.ifBlank { "en" }, deviceCountry(this)) }
     single<MediaExtractor> { get<NewPipeMediaExtractor>() }
     single { WebMediaFinder(get()) }
+    single<InstagramSession> { instagramSession(this) }
+    single { InstagramFetcher(get(), get()) }
     single { SponsorBlockClient(get()) }
     single { HlsClient(get()) }
     single { StreamResolver(get(), get()) }

@@ -77,6 +77,12 @@ data class DownloadOption(
     val thumbnail: String? = null,
     /** A photo post with music made into a video: its pictures, shown in turn over [url] (the music). */
     val images: List<String> = emptyList(),
+    /** Stable post-item identity, independent of this item's quality/audio choices. */
+    val itemId: String? = null,
+    val itemTitle: String? = null,
+    /** Headers scoped to this option's media origin, overriding the sheet's defaults. */
+    val headers: Map<String, String> = emptyMap(),
+    val durationSec: Long? = null,
 ) {
     val totalSize get() = if (sizeBytes < 0) -1 else sizeBytes + audioSizeBytes.coerceAtLeast(0)
 }

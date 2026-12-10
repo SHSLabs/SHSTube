@@ -12,7 +12,7 @@ sealed interface SheetTarget {
     data class Page(
         val url: String,
         val preview: MediaItem? = null,
-        /** Skip the quick lookup and go straight to the page in the (invisible) browser: Instagram posts, photos too. */
+        /** Skip HTTP lookup when a caller explicitly requires a live browser document. */
         val browserFirst: Boolean = false,
     ) : SheetTarget
 
@@ -25,6 +25,8 @@ sealed interface SheetTarget {
         val headers: Map<String, String> = emptyMap(),
         /** The options are a post's items (photos and videos), not formats of one video: pick any number of them. */
         val items: Boolean = false,
+        val durationSec: Double? = null,
+        val report: List<String> = emptyList(),
     ) : SheetTarget
 
     /** Streams a web page loaded for the video being watched; resolved to the matching one(s) when the sheet opens. */

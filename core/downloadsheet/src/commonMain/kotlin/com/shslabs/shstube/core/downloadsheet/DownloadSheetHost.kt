@@ -1,5 +1,11 @@
 package com.shslabs.shstube.core.downloadsheet
 
+import com.shslabs.shstube.core.designsystem.spacing
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
 import com.shslabs.shstube.core.designsystem.shimmer
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -163,8 +169,10 @@ fun DownloadSheetHost(
     val prefs = koinInject<com.shslabs.shstube.core.data.SettingsRepository>()
     val preferred by remember(prefs) { prefs.settings.map { it.defaultQuality } }.collectAsStateWithLifecycle("ASK")
     val selected = choices.firstOrNull { it.id == selectedId } ?: defaultChoice(choices, preferred)
-    // A post's photos and videos: all of them ticked to start with.
-    var picked by remember(t, ui.options) { mutableStateOf(ui.options.map { it.id }.toSet()) }
+    // Group identity survives background size updates; variants are mutually exclusive within an item.
+    val postGroups = ui.options.groupBy { it.itemId ?: it.id }
+    val postKeys = ui.options.map { it.id }
+    var picked by remember(t, postKeys) { mutableStateOf(initialPostChoices(ui.options)) }
     val downloadPicked = start@{
         val chosen = ui.options.filter { it.id in picked }
         if (chosen.isEmpty()) return@start
@@ -205,10 +213,20 @@ fun DownloadSheetHost(
                                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                             )
                         }
-                        ui.items -> LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                            item { SectionLabel(if (ui.options.size > 1) "${ui.options.size} items in this post" else "In this post") }
-                            items(ui.options, key = { it.id }) { o ->
-                                ItemRow(o, o.id in picked) { picked = if (o.id in picked) picked - o.id else picked + o.id }
+                        ui.items -> LazyColumn(Modifier.heightIn(max = MaterialTheme.spacing.xxxxxl * 8)) {
+                            item { SectionLabel(if (postGroups.size > 1) "${postGroups.size} items in this post" else "In this post") }
+                            postGroups.forEach { (key, variants) ->
+                                if (variants.first().itemId == null) {
+                                    item(key = key) {
+                                        val o = variants.first()
+                                        ItemRow(o, o.id in picked) { picked = if (o.id in picked) picked - o.id else picked + o.id }
+                                    }
+                                } else item(key = key) {
+                                    PostItemFormats(variants, picked, onToggle = {
+                                        val ids = variants.map { it.id }.toSet()
+                                        picked = if (picked.any { it in ids }) picked - ids else picked + variants.first().id
+                                    }, onSelect = { o -> picked = selectPostChoice(ui.options, picked, o) })
+                                }
                             }
                         }
                         else -> {
@@ -243,16 +261,17 @@ fun DownloadSheetHost(
                     }
                 }
             }
+            val postSpacing = MaterialTheme.spacing
             if (!ui.loading && !deepSearching && ui.items && ui.options.isNotEmpty()) {
                 val n = picked.size
                 PillButton(
                     when {
-                        ui.options.size == 1 -> "Download"
-                        n == ui.options.size -> "Download all ($n)"
+                        postGroups.size == 1 -> "Download"
+                        n == postGroups.size -> "Download all ($n)"
                         else -> "Download $n item${if (n == 1) "" else "s"}"
                     },
                     { downloadPicked() },
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 10.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = postSpacing.xl).padding(top = postSpacing.md),
                     icon = QtIcons.Download, enabled = n > 0,
                 )
             } else if (!ui.loading && !deepSearching && selected != null) {
@@ -474,6 +493,44 @@ private fun OptionRow(o: DownloadOption, detailed: Boolean, selected: Boolean, o
             contentAlignment = Alignment.Center,
         ) {
             if (selected) Icon(QtIcons.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+/** All qualities for one Instagram item, highest first; audio replaces video rather than adding a second item. */
+@Composable
+private fun PostItemFormats(
+    variants: List<DownloadOption>,
+    picked: Set<String>,
+    onToggle: () -> Unit,
+    onSelect: (DownloadOption) -> Unit,
+) {
+    val spacing = MaterialTheme.spacing
+    val chosen = variants.firstOrNull { it.id in picked }
+    val title = variants.first().itemTitle.orEmpty()
+    Column(Modifier.fillMaxWidth().padding(horizontal = spacing.xl, vertical = spacing.sm)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = spacing.xxxxxl)
+                .toggleable(value = chosen != null, role = Role.Checkbox, onValueChange = { onToggle() }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = chosen != null, onCheckedChange = null)
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = spacing.sm))
+        }
+        variants.forEach { option ->
+            Row(
+                Modifier.fillMaxWidth().selectable(selected = option.id == chosen?.id, role = Role.RadioButton,
+                    onClick = { onSelect(option) }).heightIn(min = spacing.xxxxxl).padding(start = spacing.lg),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = option.id == chosen?.id, onClick = null)
+                Column(Modifier.weight(1f).padding(start = spacing.sm)) {
+                    Text(option.title, style = MaterialTheme.typography.bodyMedium)
+                    Text(option.info, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (option.totalSize > 0) Text(Format.bytes(option.totalSize), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

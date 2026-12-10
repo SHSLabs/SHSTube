@@ -228,11 +228,20 @@ private class PageFetcher {
         val id = java.util.UUID.randomUUID().toString()
         val d = kotlinx.coroutines.CompletableDeferred<String?>()
         pending[id] = d
-        val js = "fetch(" + org.json.JSONObject.quote(url) + ",{credentials:'include',headers:" + org.json.JSONObject(headers) + "})" +
+        val instagram = com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(url) ||
+            runCatching { java.net.URI(url).host == "www.instagram.com" }.getOrDefault(false)
+        val timeout = if (instagram) 6_000L else 15_000L
+        val js = "(function(){var c=new AbortController(),timer=setTimeout(function(){c.abort()}," + timeout + ");" +
+            "fetch(" + org.json.JSONObject.quote(url) + ",{credentials:'include',signal:c.signal,headers:" + org.json.JSONObject(headers) + "})" +
             ".then(function(r){return r.ok?r.text():null})" +
-            ".then(function(t){QtFetch.fetchResult('" + id + "',t)}).catch(function(){QtFetch.fetchResult('" + id + "',null)});"
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { view.evaluateJavascript(js, null) }
-        return kotlinx.coroutines.withTimeoutOrNull(15_000) { d.await() }.also { pending.remove(id) }
+            ".then(function(t){QtFetch.fetchResult('" + id + "',t)}).catch(function(){QtFetch.fetchResult('" + id + "',null)})" +
+            ".finally(function(){clearTimeout(timer)});})();"
+        return try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { view.evaluateJavascript(js, null) }
+            kotlinx.coroutines.withTimeoutOrNull(timeout + 500) { d.await() }
+        } finally {
+            pending.remove(id)
+        }
     }
 }
 
@@ -289,7 +298,7 @@ fun BrowserScreen(
     // Only when the user is on a video and it is playing — never on listing/home pages.
     // Instagram posts offer their photos too, so the button shows before (or without) any video playing.
     val canDownload = isNative || ui.mainVideo != null || ui.pageMedia != null ||
-        com.shslabs.shstube.core.extractor.InstagramReader.shortcode(ui.url) != null
+        com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(ui.url)
 
     BackHandler {
         when {
@@ -590,7 +599,7 @@ fun BrowserScreen(
                     val d = ui.mainVideo?.duration?.takeIf { it > 0 && it.isFinite() } ?: ui.pageMedia?.durationSec
                     Column(Modifier.weight(1f)) {
                         val instagramPost = ui.mainVideo == null && ui.pageMedia == null &&
-                            com.shslabs.shstube.core.extractor.InstagramReader.shortcode(ui.url) != null
+                            com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(ui.url)
                         Text(if (instagramPost) "Download this post" else "Video found on this page", style = MaterialTheme.typography.labelLarge)
                         Text(
                             listOfNotNull(d?.let { Format.duration(it.toLong()) }, Urls.host(ui.url)).joinToString(" · "),

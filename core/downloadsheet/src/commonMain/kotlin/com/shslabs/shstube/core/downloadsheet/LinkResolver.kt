@@ -15,6 +15,7 @@ class LinkResolver(
     private val web: WebMediaFinder,
     private val resolver: StreamResolver,
     private val universal: UniversalExtractor,
+    private val instagram: com.shslabs.shstube.core.extractor.InstagramFetcher,
 ) {
     /** Never throws (except cancellation): a link that can't be read comes back with [SheetUi.error] set. */
     suspend fun resolve(url: String): SheetUi = try {
@@ -36,6 +37,21 @@ class LinkResolver(
     private suspend fun loadWebPage(url: String): SheetUi {
         val started = System.currentTimeMillis()
         fun timing(stage: String) = com.shslabs.shstube.core.common.QtLog.i("SheetTiming", "$stage at ${System.currentTimeMillis() - started} ms")
+        // Do not run generic page discovery, probing and Python after a known Instagram reader miss.
+        if (com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(url)) {
+            val post = instagram.read(url)
+            timing("instagram (${post?.items?.size ?: 0} items)")
+            if (post != null) {
+                val target = post.sheetTarget(url, instagram)
+                return SheetUi(
+                    loading = false, title = target.title, thumbnail = target.thumbnail, pageUrl = url,
+                    options = target.options, headers = target.headers, items = target.items,
+                    durationSec = target.durationSec?.toLong() ?: -1,
+                )
+            }
+            return SheetUi(loading = false, pageUrl = url,
+                error = "Couldn't read this Instagram media. Open it in the SHS Tube browser and sign in if needed.")
+        }
         // Facebook: its own reader gives every resolution; the generic page reader would only find SD/HD.
         if (com.shslabs.shstube.core.extractor.FacebookReader.isFacebook(url)) {
             val fb = universal.extract(url)

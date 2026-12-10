@@ -104,10 +104,8 @@ class ShareActivity : ComponentActivity() {
             finish()
             return false
         }
-        // Instagram posts (photos and carousels too) are read from the post in the invisible browser straight away.
-        if (com.shslabs.shstube.core.extractor.InstagramReader.shortcode(url) != null) {
-            sheet.openDirect(com.shslabs.shstube.core.downloadsheet.SheetTarget.Page(url, browserFirst = true))
-        } else sheet.open(url)
+        // Instagram uses the shared reader first; the invisible browser is only a session/page fallback.
+        sheet.open(url)
         return true
     }
 

@@ -55,7 +55,9 @@ class DownloadSheetViewModel(
         // Every format shows its size: ask the server for any the site didn't report (one tiny request each).
         viewModelScope.launch {
             _ui.collect { s ->
-                val missing = s.options.filter { it.protocol == com.shslabs.shstube.core.model.StreamProtocol.HTTP &&
+                // Instagram supplies size metadata where available. Do not probe every quality (or the same video
+                // again for audio extraction); the existing transfer probe obtains missing sizes when queued.
+                val missing = s.options.filter { it.itemId == null && it.protocol == com.shslabs.shstube.core.model.StreamProtocol.HTTP &&
                     (it.sizeBytes <= 0 || it.audioUrl != null && it.audioSizeBytes <= 0) && it.id !in sizeChecked }
                 if (missing.isEmpty()) return@collect
                 sizeChecked += missing.map { it.id }
@@ -63,8 +65,8 @@ class DownloadSheetViewModel(
                     missing.map { o ->
                         async {
                             o.copy(
-                                sizeBytes = o.sizeBytes.takeIf { it > 0 } ?: remoteSize(o.url, s.headers),
-                                audioSizeBytes = o.audioUrl?.let { u -> o.audioSizeBytes.takeIf { it > 0 } ?: remoteSize(u, s.headers) }
+                                sizeBytes = o.sizeBytes.takeIf { it > 0 } ?: remoteSize(o.url, s.headers + o.headers),
+                                audioSizeBytes = o.audioUrl?.let { u -> o.audioSizeBytes.takeIf { it > 0 } ?: remoteSize(u, s.headers + o.headers) }
                                     ?: o.audioSizeBytes,
                             )
                         }
@@ -116,6 +118,7 @@ class DownloadSheetViewModel(
             is SheetTarget.Direct -> _ui.value = SheetUi(
                 loading = false, title = target.title, thumbnail = target.thumbnail,
                 pageUrl = target.pageUrl, options = target.options, headers = target.headers, items = target.items,
+                durationSec = target.durationSec?.toLong() ?: -1, report = target.report,
             )
             is SheetTarget.Sniffed -> {
                 _ui.value = SheetUi(loading = true, title = target.title, thumbnail = target.thumbnail, pageUrl = target.pageUrl,
@@ -200,9 +203,11 @@ class DownloadSheetViewModel(
     /** A post's chosen photos and videos, each its own download (numbered when there are several). */
     fun downloadItems(chosen: List<DownloadOption>) {
         val s = _ui.value
-        chosen.forEachIndexed { i, o ->
-            val title = if (chosen.size > 1) "${s.title} (${s.options.indexOf(o) + 1})" else s.title
-            analytics.event(com.shslabs.shstube.core.analytics.Events.DOWNLOAD_STARTED, mapOf("kind" to o.kind.name.lowercase(), "protocol" to "http", "audio_only" to false))
+        chosen.forEach { o ->
+            val itemIndex = s.options.map { it.itemId ?: it.id }.distinct().indexOf(o.itemId ?: o.id) + 1
+            val title = if (chosen.size > 1) "${s.title} ($itemIndex)" else s.title
+            analytics.event(com.shslabs.shstube.core.analytics.Events.DOWNLOAD_STARTED,
+                mapOf("kind" to o.kind.name.lowercase(), "protocol" to o.protocol.name.lowercase(), "audio_only" to (o.kind == FormatKind.AUDIO)))
             downloads.submit(o.toRequest(title, s.pageUrl, o.thumbnail ?: s.thumbnail, s.durationSec, s.headers))
         }
     }

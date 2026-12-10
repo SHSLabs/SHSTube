@@ -121,14 +121,18 @@ class BulkDownloader(
         }
         val quality = runCatching { BatchQuality.valueOf(job.quality) }.getOrDefault(BatchQuality.P720)
         // A post with several photos/videos: all of them. Otherwise the format nearest the bulk's quality.
-        val chosen = if (found.items) found.options
+        val chosen = if (found.items) found.options.groupBy { it.itemId ?: it.id }.values.mapNotNull { variants ->
+            if (variants.first().itemId == null) variants.first()
+            else BatchDownloader.pick(variants, quality) ?: variants.firstOrNull { it.kind == FormatKind.IMAGE }
+        }
         else listOf(BatchDownloader.pick(found.options, quality) ?: found.options.firstOrNull { it.kind == FormatKind.VIDEO } ?: found.options.first())
         var added = 0L
         var existing = 0L
         chosen.forEachIndexed { i, o ->
             val name = if (chosen.size > 1) "${found.title} (${i + 1})" else found.title
             val request = o.toRequest(name, found.pageUrl ?: item.link, o.thumbnail ?: found.thumbnail, found.durationSec, found.headers).copy(folder = job.folder)
-            val same = downloads.findExisting(request)
+            // A carousel's siblings share the page and quality; match their media URL, not the parent post.
+            val same = downloads.findExisting(if (found.items) request.copy(pageUrl = null) else request)
             if (same != null) existing = same.id else added = downloads.enqueue(request)
         }
         dao.updateItem(
