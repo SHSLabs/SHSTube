@@ -58,6 +58,8 @@ data class PlaybackState(
     val queue: List<PlayItem> = emptyList(),
     val index: Int = 0,
     val isPlaying: Boolean = false,
+    /** Playback is requested, including while buffering or temporarily interrupted by audio focus. */
+    val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
     /** Played to the end and stopped there (not repeating). */
     val ended: Boolean = false,
@@ -230,10 +232,10 @@ class PlayerController(
         queue = emptyList()
         c.stop()
         c.clearMediaItems()
-        _state.update { it.copy(queue = emptyList(), index = 0, current = null, isPlaying = false) }
+        _state.update { it.copy(queue = emptyList(), index = 0, current = null, isPlaying = false, playWhenReady = false) }
     }
 
-    fun togglePlay() = withController { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_ENDED) it.seekTo(0); it.play() } }
+    fun togglePlay() = withController { if (it.playWhenReady && it.playbackState != Player.STATE_ENDED) it.pause() else { if (it.playbackState == Player.STATE_ENDED) it.seekTo(0); it.play() } }
     fun pause() = withController { it.pause() }
     fun resume() = withController { it.play() }
     fun seekTo(ms: Long) = withController { c ->
@@ -255,9 +257,13 @@ class PlayerController(
         player.play()
     }
 
-    fun previous() = withController {
-        if (it.currentPosition > 3000 || !it.hasPreviousMediaItem()) it.seekTo(0) else switchTo(it, it.previousMediaItemIndex)
-        recover(it)
+    fun previous() = withController { previous(it) }
+
+    /** Native Previous-item controls skip back; the in-app Previous button can also restart the current item. */
+    internal fun previous(player: Player, restartCurrent: Boolean = true) {
+        if ((restartCurrent && player.currentPosition > 3000) || !player.hasPreviousMediaItem()) player.seekTo(0)
+        else switchTo(player, player.previousMediaItemIndex)
+        recover(player)
     }
     fun skipTo(index: Int) = withController { switchTo(it, index); recover(it); it.play() }
 
@@ -508,6 +514,7 @@ class PlayerController(
                 index = idx,
                 queue = queue,
                 isPlaying = p.isPlaying,
+                playWhenReady = p.playWhenReady,
                 isBuffering = p.playbackState == Player.STATE_BUFFERING,
                 ended = p.playbackState == Player.STATE_ENDED,
                 positionMs = p.currentPosition.coerceAtLeast(0),

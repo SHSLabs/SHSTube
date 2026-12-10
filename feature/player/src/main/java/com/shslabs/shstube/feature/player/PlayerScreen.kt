@@ -270,8 +270,8 @@ fun MiniPlayer(onExpand: () -> Unit, modifier: Modifier = Modifier) {
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                 ) {
                     Icon(
-                        if (state.error != null) QtIcons.Replay else if (state.isPlaying) QtIcons.Pause else QtIcons.Play,
-                        contentDescription = if (state.error != null) "Retry playback" else if (state.isPlaying) "Pause playback" else "Play playback",
+                        if (state.error != null) QtIcons.Replay else if (state.playWhenReady && !state.ended) QtIcons.Pause else QtIcons.Play,
+                        contentDescription = if (state.error != null) "Retry playback" else if (state.playWhenReady && !state.ended) "Pause playback" else "Resume playback",
                         modifier = Modifier.size(space.xxl),
                     )
                 }

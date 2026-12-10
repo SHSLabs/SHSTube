@@ -30,6 +30,8 @@ object PipState {
     val ratio = MutableStateFlow(0f)
     /** The floating player (its own activity, in picture-in-picture) is showing the video; the app shows a placeholder. */
     val floating = MutableStateFlow(false)
+    /** The gallery's separate player activity is visible, including its picture-in-picture window. */
+    val galleryVisible = MutableStateFlow(false)
     /** Bumped to bring the video back from the floating window into the app (the window closes, playback goes on). */
     val recall = MutableStateFlow(0)
 }

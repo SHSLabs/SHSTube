@@ -53,7 +53,7 @@ data class GalleryPlayerUi(
     val queue: List<GalleryMedia> = emptyList(),
     val muted: Boolean = false,
     val aspect: AspectMode = AspectMode.FIT,
-    val mode: PlayMode = PlayMode.REPEAT_ONE,
+    val mode: PlayMode = PlayMode.REPEAT_ALL,
     val timerMinutes: Int = 0,
     val timerEndsAt: Long = 0,
     val favorite: Boolean = false,
@@ -97,8 +97,19 @@ class GalleryPlayerViewModel(
         }
         // Opened for a queue made elsewhere (a custom queue, "Play all" of a folder): it's playing already.
         // Opened for what's already playing (the mini player, the notification): keep that queue as it is.
-        val alreadyPlaying = controller.state.value.current?.id == "gallery:$mediaId" && controller.state.value.queue.size > 1
-        if (GalleryQueue.takeHandoff(mediaId) || alreadyPlaying) viewModelScope.launch {
+        val alreadyPlaying = controller.state.value.current?.id == "gallery:$mediaId"
+        val handoff = GalleryQueue.takeHandoff(mediaId)
+        if (alreadyPlaying && !handoff) {
+            // Expanding a one-item or paused queue must not rebuild it, resume it, or reset its repeat/shuffle mode.
+            val state = controller.state.value
+            val mode = when {
+                state.shuffle -> PlayMode.SHUFFLE
+                state.repeatMode == Player.REPEAT_MODE_ONE -> PlayMode.REPEAT_ONE
+                state.repeatMode == Player.REPEAT_MODE_ALL -> PlayMode.REPEAT_ALL
+                else -> PlayMode.AUTOPLAY_OFF
+            }
+            _ui.update { it.copy(mode = mode) }
+        } else if (handoff) viewModelScope.launch {
             // A queue of songs plays through (one-song repeat would never get past the first).
             val mode = settings.current().videoEndMode.toPlayMode().forAudio(controller.state.value.current?.isVideo == false)
             _ui.update { it.copy(mode = mode) }

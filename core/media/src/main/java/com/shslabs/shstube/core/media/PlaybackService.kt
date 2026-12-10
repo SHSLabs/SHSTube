@@ -29,6 +29,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
@@ -42,7 +43,14 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        setForegroundServiceTimeoutMs(0)
+        // Media3 owns the foreground lifecycle; downloads and torrents keep their own notifications.
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setNotificationId(NOTIFICATION_ID)
+                .setChannelId(NOTIFICATION_CHANNEL)
+                .setChannelName(R.string.playback_notification_channel)
+                .build(),
+        )
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
@@ -86,6 +94,11 @@ class PlaybackService : MediaSessionService() {
                     org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java).next(player)
                     return Futures.immediateVoidFuture()
                 }
+                if (seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS || seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) {
+                    org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java)
+                        .previous(player, restartCurrent = seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS)
+                    return Futures.immediateVoidFuture()
+                }
                 if (positionMs == C.TIME_UNSET) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
                 val boundedPositionMs = positionMs.coerceAtLeast(0).let { position ->
                     if (mediaItemIndex == player.currentMediaItemIndex) {
@@ -98,6 +111,11 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(PendingIntent.getActivity(this, 7, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setMediaButtonPreferences(listOf(
+                CommandButton.Builder(CommandButton.ICON_PREVIOUS)
+                    .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .setDisplayName("Previous")
+                    .setSlots(CommandButton.SLOT_BACK)
+                    .build(),
                 CommandButton.Builder(CommandButton.ICON_NEXT)
                     .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                     .setDisplayName("Next")
@@ -180,6 +198,10 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         internal var exo: ExoPlayer? = null
         internal var preloader: NeighbourPreloader? = null
+
+        // Download completion notifications use positive database ids plus an offset.
+        private const val NOTIFICATION_ID = -4104
+        private const val NOTIFICATION_CHANNEL = "media_playback"
 
         const val EXTRA_AUDIO_URI = "audio_uri"
         const val EXTRA_ID = "item_id"

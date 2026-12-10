@@ -144,11 +144,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Gallery playback has its own activity lifecycle; this activity owns in-app video and the mini-player.
+        // Gallery playback may have outlived its activity and now belong to the mini-player.
         val playback = player.state.value
         val current = playback.current
-        if (!isChangingConfigurations && !PipState.floating.value && current?.isVideo == true &&
-            !current.id.startsWith("gallery:") && !playback.audioOnly && !player.prefs.backgroundPlay) player.pause()
+        if (!isChangingConfigurations && !PipState.floating.value && !PipState.galleryVisible.value &&
+            current?.isVideo == true && !playback.audioOnly && !player.prefs.backgroundPlay) player.pause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -164,7 +164,11 @@ class MainActivity : ComponentActivity() {
                 open == "downloads" -> navigate(DownloadingRoute)
                 open == "player" -> {
                     val current = player.state.value.current
-                    if (current?.isVideo == true && current.id.startsWith("web:")) {
+                    if (current?.id?.startsWith("gallery:") == true) {
+                        current.id.removePrefix("gallery:").toLongOrNull()?.let { id ->
+                            com.shslabs.shstube.player.GalleryPlayerActivity.start(this, id)
+                        }
+                    } else if (current?.isVideo == true && current.id.startsWith("web:")) {
                         navigate(VideoRoute(current.historyKey ?: current.id.removePrefix("web:"), current.title, current.artwork))
                     } else navigate(PlayerRoute)
                 }

@@ -48,7 +48,7 @@ data class AppSettings(
     val gestureSeek: Boolean = true,
     val gestureHoldSpeed: Boolean = true,
     val gestureDoubleTap: Boolean = true,
-    val videoEndMode: VideoEndMode = VideoEndMode.REPEAT_ONE,
+    val videoEndMode: VideoEndMode = VideoEndMode.REPEAT_ALL,
     val keepScreenOn: Boolean = true,
     /** Saved subtitle files turn on by themselves in the offline player. */
     val autoSubtitles: Boolean = true,

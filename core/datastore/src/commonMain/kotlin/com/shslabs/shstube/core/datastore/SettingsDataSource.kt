@@ -158,7 +158,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         gestureSeek = p[K.gSeek] ?: true,
         gestureHoldSpeed = p[K.gHold] ?: true,
         gestureDoubleTap = p[K.gDoubleTap] ?: true,
-        videoEndMode = p[K.endMode]?.let { runCatching { VideoEndMode.valueOf(it) }.getOrNull() } ?: VideoEndMode.REPEAT_ONE,
+        videoEndMode = p[K.endMode]?.let { runCatching { VideoEndMode.valueOf(it) }.getOrNull() } ?: AppSettings().videoEndMode,
         keepScreenOn = p[K.keepScreenOn] ?: true,
         autoSubtitles = p[K.autoSubtitles] ?: true,
         saveSubtitles = p[K.saveSubtitles] ?: true,

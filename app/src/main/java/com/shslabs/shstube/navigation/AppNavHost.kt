@@ -118,7 +118,7 @@ fun AppNavHost(nav: NavHostController) {
     val backStack by nav.currentBackStackEntryAsState()
     val dest = backStack?.destination
     val onTab = tabs.any { t -> dest?.hierarchy?.any { it.hasRoute(t.route::class) } == true }
-    // A gallery video is already on screen (its own player or picture-in-picture); gallery audio reopens that player.
+    // Gallery playback shares the mini-player whenever its separate video activity is no longer visible.
     val player = koinInject<com.shslabs.shstube.core.media.PlayerController>()
     val playHistory = koinInject<com.shslabs.shstube.core.data.PlaybackHistoryRepository>()
     val watchProgress by remember(playHistory) {
@@ -128,7 +128,8 @@ fun AppNavHost(nav: NavHostController) {
     }.collectAsStateWithLifecycle(emptyMap())
     val playing by player.state.collectAsStateWithLifecycle()
     val galleryId = playing.current?.id?.takeIf { it.startsWith("gallery:") }?.removePrefix("gallery:")?.toLongOrNull()
-    val galleryVideo = galleryId != null && !playing.audioOnly
+    val galleryVisible by com.shslabs.shstube.core.playerui.PipState.galleryVisible.collectAsStateWithLifecycle()
+    val galleryVideo = galleryId != null && !playing.audioOnly && galleryVisible
     // The floating window is showing the video instead.
     val floating by com.shslabs.shstube.core.playerui.PipState.floating.collectAsStateWithLifecycle()
     val inPip = com.shslabs.shstube.core.playerui.LocalPipMode.current

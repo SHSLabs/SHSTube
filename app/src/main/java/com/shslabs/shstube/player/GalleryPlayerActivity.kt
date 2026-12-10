@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import com.shslabs.shstube.core.playerui.pipParams
+import com.shslabs.shstube.core.playerui.PipState
 import com.shslabs.shstube.core.playerui.shouldPip
 import com.shslabs.shstube.core.playerui.videoRatio
 import androidx.activity.ComponentActivity
@@ -37,12 +38,15 @@ class GalleryPlayerActivity : ComponentActivity() {
     private var request by mutableIntStateOf(0)
 
     private val pipListener = androidx.core.util.Consumer<androidx.core.app.PictureInPictureModeChangedInfo> {
-        // Closed (dragged to ✕ or the window's close button): Android stops the activity first, then ends PiP.
+        PipState.galleryVisible.value = it.isInPictureInPictureMode || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        // Closing the floating window hides the picture; background playback still follows the player's setting.
         if (!it.isInPictureInPictureMode && lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED) {
-            if (!player.state.value.audioOnly) player.pause()
+            if (ownsPlayback() && !player.state.value.audioOnly && !player.prefs.backgroundPlay) player.pause()
             finishAndRemoveTask()
         }
     }
+
+    private fun ownsPlayback() = player.state.value.current?.id?.startsWith("gallery:") == true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,17 +80,26 @@ class GalleryPlayerActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        PipState.galleryVisible.value = true
+    }
+
     override fun onStop() {
         super.onStop()
-        // Out of sight (home, another app, PiP closed) a video pauses; play-as-audio keeps going in the background.
-        // Settings → Player → Background play keeps the sound going instead.
-        if (!isInPictureInPictureMode && !isChangingConfigurations && !player.state.value.audioOnly && !player.prefs.backgroundPlay) player.pause()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
+        PipState.galleryVisible.value = inPip
+        // Leaving the screen keeps the service-owned queue. Only an explicit background-play opt-out pauses video.
+        if (ownsPlayback() && !inPip && !isChangingConfigurations &&
+            !player.state.value.audioOnly && !player.prefs.backgroundPlay) player.pause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         removeOnPictureInPictureModeChangedListener(pipListener)
-        if (isFinishing && !player.state.value.audioOnly) player.stop()
+        if (!isChangingConfigurations) {
+            PipState.galleryVisible.value = false
+        }
     }
 
     companion object {

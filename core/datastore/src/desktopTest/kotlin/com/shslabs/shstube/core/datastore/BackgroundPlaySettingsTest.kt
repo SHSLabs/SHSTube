@@ -5,9 +5,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.shslabs.shstube.core.model.AppSettings
+import com.shslabs.shstube.core.model.VideoEndMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,6 +41,23 @@ class BackgroundPlaySettingsTest {
         assertFalse(SettingsDataSource(store, "Downloads").current().backgroundPlay)
         source.update { it.copy(backgroundPlay = true) }
         assertTrue(SettingsDataSource(store, "Downloads").current().backgroundPlay)
+    }
+
+    @Test
+    fun queueAdvancesByDefault() = runBlocking {
+        assertEquals(VideoEndMode.REPEAT_ALL, AppSettings().videoEndMode)
+        assertEquals(VideoEndMode.REPEAT_ALL, SettingsDataSource(MemoryStore(), "Downloads").current().videoEndMode)
+    }
+
+    @Test
+    fun savedRepeatAndStopModesArePreserved() = runBlocking {
+        val endModeKey = stringPreferencesKey("video_end_mode")
+        for (mode in listOf(VideoEndMode.REPEAT_ONE, VideoEndMode.AUTOPLAY_OFF)) {
+            val source = SettingsDataSource(MemoryStore(preferencesOf(endModeKey to mode.name)), "Downloads")
+            assertEquals(mode, source.current().videoEndMode)
+            source.update { it.copy(backgroundPlay = true) }
+            assertEquals(mode, source.current().videoEndMode)
+        }
     }
 
     private class MemoryStore(initial: Preferences = emptyPreferences()) : DataStore<Preferences> {
