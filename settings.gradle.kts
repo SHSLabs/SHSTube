@@ -30,7 +30,9 @@ rootProject.name = "QuickTube"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 include(":app")
-include(":desktopApp")
+if (file("desktopApp").isDirectory) {
+    include(":desktopApp")
+}
 
 include(":core:model")
 include(":core:common")

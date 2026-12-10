@@ -53,6 +53,17 @@ android {
             ?: "https://api.github.com/repos/shslabs/SHSTube/releases/latest"
         buildConfigField("String", "UPDATE_API_URL", "\"$updateUrl\"")
         buildConfigField("boolean", "UPDATE_URL_OVERRIDDEN", "${project.hasProperty("updateApiUrl")}")
+        buildConfigField(
+            "String",
+            "AGNES_BASE_URL",
+            "\"${localProps.getProperty("agnes.base.url", "https://apihub.agnes-ai.com/v1")}\"",
+        )
+        buildConfigField(
+            "String",
+            "AGNES_MODEL",
+            "\"${localProps.getProperty("agnes.model", "agnes-3.0-flash")}\"",
+        )
+        buildConfigField("String", "AGNES_API_KEY", "\"${localProps.getProperty("agnes.api.key", "")}\"")
         // Phones only (the bundled Python is per-ABI); keeps the APK small.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
