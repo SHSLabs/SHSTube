@@ -129,7 +129,10 @@ fun SubscriptionsScreen(onBack: () -> Unit, onOpen: (MediaItem) -> Unit, onChann
                         }
                     }
                     if (ui.items!!.isEmpty()) item(key = "none") { EmptyBox("No videos yet", "Pull down to check again", Modifier.fillMaxWidth().padding(top = 40.dp)) }
-                    items(ui.items!!, key = { it.url }) { v -> Box { MediaRow(v, onClick = { onOpen(v) }, onDownload = { sheet.open(v) }) } }
+                    items(ui.items!!, key = { it.url }) { v -> Box { MediaRow(v, onClick = {
+                        com.shslabs.shstube.core.navigation.VideoQueue.startFeed("Subscriptions", ui.items.orEmpty(), v)
+                        onOpen(v)
+                    }, onDownload = { sheet.open(v) }) } }
                 }
             }
         }

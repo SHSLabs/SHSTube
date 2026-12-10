@@ -268,7 +268,10 @@ fun ListPageScreen(url: String, isChannel: Boolean, onBack: () -> Unit, onOpen: 
                                         if (selectable) selected = if (isSelected) selected - item.url else selected + item.url
                                         else if (!selecting) {
                                             val i = videos.indexOf(item)
-                                            if (!isChannel && i >= 0) playFrom(videos, i) else onOpen(item)
+                                            if (isChannel) {
+                                                com.shslabs.shstube.core.navigation.VideoQueue.startFeed(ui.header?.title ?: "Channel", videos, item)
+                                                onOpen(item)
+                                            } else if (i >= 0) playFrom(videos, i) else onOpen(item)
                                         }
                                     },
                                     onDownload = if (selecting) null else ({ sheet.open(item) }),

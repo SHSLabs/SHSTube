@@ -2,8 +2,10 @@ package com.shslabs.shstube.feature.player
 
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +23,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,12 +41,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.shadow
+import com.shslabs.shstube.core.designsystem.QtDepth
 import com.shslabs.shstube.core.designsystem.QtIconButton
 import com.shslabs.shstube.core.designsystem.pressable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -196,39 +204,84 @@ fun PlayerScreen(onBack: () -> Unit, onPip: () -> Unit = {}) {
     }
 }
 
-/** Floating card shown above the bottom navigation while something is playing. */
+/** Playback bar docked above navigation while an item remains loaded, including when paused. */
 @Composable
 fun MiniPlayer(onExpand: () -> Unit, modifier: Modifier = Modifier) {
     val controller = koinInject<PlayerController>()
     val state by controller.state.collectAsStateWithLifecycle()
     val current = state.current ?: return
-    val brand = com.shslabs.shstube.core.designsystem.LocalQtExtras.current.brand
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier.padding(horizontal = 14.dp).padding(top = 6.dp).fillMaxWidth()
-            .shadow(5.dp, shape, ambientColor = Color.Black.copy(.4f), spotColor = Color.Black.copy(.4f))
-            .clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .pressable(scaleDown = 0.98f, onClick = onExpand),
+    val space = MaterialTheme.spacing
+    val colors = MaterialTheme.colorScheme
+    val playAction = if (state.error != null) controller::reloadCurrent else controller::togglePlay
+    val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
+    val playbackDescription = when {
+        state.error != null -> "Playback error"
+        state.isBuffering -> "Buffering"
+        state.ended -> "Finished"
+        state.isPlaying -> "Playing"
+        else -> "Paused"
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = space.lg).padding(top = space.sm),
+        shape = MaterialTheme.shapes.medium,
+        color = colors.surfaceContainerLow,
+        contentColor = colors.onSurface,
+        border = BorderStroke(QtDepth.Border, colors.outline),
+        tonalElevation = QtDepth.Elevation,
+        shadowElevation = QtDepth.Elevation,
     ) {
-        Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(width = 64.dp, height = 40.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
-                Icon(QtIcons.MusicNote, null, tint = Color.White)
-                if (current.artwork != null) AsyncImage(current.artwork, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Column(
+            Modifier.clickable(onClickLabel = "Open player", role = Role.Button, onClick = onExpand)
+                .semantics { stateDescription = playbackDescription },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = space.sm, end = space.xs, top = space.sm, bottom = space.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(space.xxxxxl).clip(MaterialTheme.shapes.small).background(colors.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (current.isVideo && !state.audioOnly) QtIcons.Videocam else QtIcons.MusicNote,
+                        contentDescription = null,
+                        modifier = Modifier.size(space.xxl),
+                        tint = colors.onSurfaceVariant,
+                    )
+                    if (current.artwork != null) AsyncImage(
+                        current.artwork, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Column(Modifier.weight(1f).padding(horizontal = space.md)) {
+                    Text(
+                        current.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                    )
+                    if (current.artist.isNotBlank()) Text(
+                        current.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    )
+                }
+                FilledIconButton(
+                    onClick = playAction,
+                    modifier = Modifier.size(space.xxxxxl),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                ) {
+                    Icon(
+                        if (state.error != null) QtIcons.Replay else if (state.isPlaying) QtIcons.Pause else QtIcons.Play,
+                        contentDescription = if (state.error != null) "Retry playback" else if (state.isPlaying) "Pause playback" else "Play playback",
+                        modifier = Modifier.size(space.xxl),
+                    )
+                }
+                IconButton(onClick = controller::stop, modifier = Modifier.size(space.xxxxxl)) {
+                    Icon(QtIcons.Close, contentDescription = "Close player", modifier = Modifier.size(space.xxl), tint = colors.onSurfaceVariant)
+                }
             }
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(current.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                if (current.artist.isNotBlank()) Text(current.artist, maxLines = 1, style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.fillMaxWidth().height(space.xs).background(colors.surfaceContainerHigh).progressSemantics(progress)) {
+                Box(Modifier.fillMaxWidth(progress).height(space.xs).background(colors.primary))
             }
-            QtIconButton(
-                if (state.isPlaying) QtIcons.Pause else QtIcons.Play, "Play/Pause", controller::togglePlay,
-                tint = MaterialTheme.colorScheme.onPrimary, container = MaterialTheme.colorScheme.primary, size = 40.dp, iconSize = 22.dp,
-            )
-            QtIconButton(QtIcons.Close, "Close", controller::stop, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Box(Modifier.fillMaxWidth().height(3.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
-            Box(Modifier.fillMaxWidth(if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f)
-                .height(3.dp).background(brand))
         }
     }
 }

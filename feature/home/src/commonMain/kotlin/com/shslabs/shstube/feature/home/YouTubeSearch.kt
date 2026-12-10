@@ -330,7 +330,10 @@ private fun Results(
                 contentPadding = PaddingValues(start = space.lg, end = space.lg, top = top + space.sm, bottom = bottom),
                 horizontalArrangement = Arrangement.spacedBy(space.md), verticalArrangement = Arrangement.spacedBy(space.lg),
             ) {
-                items(ui.items, key = { it.url }) { ShortTile(it, onClick = { actions.openItem(it) }, onDownload = { onDownload(it) }) }
+                items(ui.items, key = { it.url }) { ShortTile(it, onClick = {
+                    com.shslabs.shstube.core.navigation.VideoQueue.startFeed("Search results", ui.items, it)
+                    actions.openItem(it)
+                }, onDownload = { onDownload(it) }) }
                 if (ui.loadingMore) item(span = { GridItemSpan(maxLineSpan) }) { HomeFooterLoading() }
             }
         }
@@ -344,7 +347,10 @@ private fun Results(
             ) {
                 items(ui.items, key = { it.url }, span = { if (it.kind == ItemKind.VIDEO) GridItemSpan(1) else GridItemSpan(maxLineSpan) }) { item ->
                     if (item.kind == ItemKind.VIDEO) HomeMediaCard(
-                        item, onOpen = { actions.openItem(item) }, onDownload = { onDownload(item) },
+                        item, onOpen = {
+                            com.shslabs.shstube.core.navigation.VideoQueue.startFeed("Search results", ui.items, item)
+                            actions.openItem(item)
+                        }, onDownload = { onDownload(item) },
                         onChannel = item.uploaderUrl?.let { url -> { actions.openChannel(url) } },
                     ) else YouTubeResultRow(item, onOpen = { actions.openItem(item) })
                 }

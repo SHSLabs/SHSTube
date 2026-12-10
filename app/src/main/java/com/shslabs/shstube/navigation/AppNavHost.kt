@@ -67,6 +67,7 @@ import com.shslabs.shstube.feature.gallery.editor.PhotoEditorScreen
 import com.shslabs.shstube.player.GalleryPlayerActivity
 import com.shslabs.shstube.player.FloatingPlayerActivity
 import com.shslabs.shstube.core.designsystem.LocalBottomBarHidden
+import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.designsystem.QtEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
@@ -130,10 +131,13 @@ fun AppNavHost(nav: NavHostController) {
     val galleryVideo = galleryId != null && !playing.audioOnly
     // The floating window is showing the video instead.
     val floating by com.shslabs.shstube.core.playerui.PipState.floating.collectAsStateWithLifecycle()
-    val showMini = !galleryVideo && !floating && dest?.let { d -> !d.hasRoute(PlayerRoute::class) && !d.hasRoute(VideoRoute::class) && !d.hasRoute(GalleryViewerRoute::class) } ?: false
-    // A tab screen can swap the floating bar for its own (the gallery's selection actions).
+    val inPip = com.shslabs.shstube.core.playerui.LocalPipMode.current
+    val showMini = !galleryVideo && !floating && !inPip && dest?.let { d ->
+        !d.hasRoute(PlayerRoute::class) && !d.hasRoute(VideoRoute::class) && !d.hasRoute(GalleryViewerRoute::class)
+    } == true
+    // Gallery selection actions temporarily replace the playback bar as well as navigation.
     val barHidden = remember { mutableStateOf(false) }
-    // The mini player only draws when something is loaded; nothing playing = no space kept for it.
+    // Loaded includes playing, buffering, paused and ended; closing clears the item and its space.
     val miniVisible = showMini && !barHidden.value && playing.current != null
     val activeCount by remember(library) {
         library.downloads.map { l -> l.count { it.status != DownloadStatus.COMPLETED && it.deletedAt == 0L } }
@@ -156,6 +160,19 @@ fun AppNavHost(nav: NavHostController) {
             ItemKind.PLAYLIST -> PlaylistRoute(item.url)
         },
     )
+    fun expandPlayer() {
+        val current = player.state.value.current ?: return
+        val galleryMediaId = current.id.takeIf { it.startsWith("gallery:") }?.removePrefix("gallery:")?.toLongOrNull()
+        when {
+            galleryMediaId != null -> GalleryPlayerActivity.start(context, galleryMediaId)
+            current.isVideo && current.id.startsWith("web:") -> {
+                val pageUrl = current.historyKey?.takeIf { it.isNotBlank() } ?: current.id.removePrefix("web:")
+                // Reopen the current video's page without replacing the service-owned queue.
+                nav.navigate(VideoRoute(pageUrl, current.title.ifBlank { null }, current.artwork)) { launchSingleTop = true }
+            }
+            else -> nav.navigate(PlayerRoute) { launchSingleTop = true }
+        }
+    }
 
     val analytics = koinInject<com.shslabs.shstube.core.analytics.Analytics>()
     // Screen views by route type only (e.g. "VideoRoute"), never the URL inside it.
@@ -374,8 +391,7 @@ fun AppNavHost(nav: NavHostController) {
                 val r = e.toRoute<VideoRoute>()
                 VideoScreen(r.url, previewTitle = r.title, previewThumbnail = r.thumbnail, onBack = nav::popBackStack, onOpen = ::openItem,
                     onChannel = { nav.navigate(ChannelRoute(it)) },
-                    onPip = { FloatingPlayerActivity.start(context) },
-                    onPlayNext = { item -> nav.navigate(VideoRoute(item.url, item.title.ifBlank { null }, item.thumbnail)) { popUpTo<VideoRoute> { inclusive = true } } })
+                    onPip = { FloatingPlayerActivity.start(context) })
             }
             composable<SubscriptionsRoute> {
                 com.shslabs.shstube.feature.video.SubscriptionsScreen(nav::popBackStack, onOpen = ::openItem, onChannel = { nav.navigate(ChannelRoute(it)) })
@@ -448,12 +464,10 @@ fun AppNavHost(nav: NavHostController) {
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .onSizeChanged { overlayHeight = with(density) { it.height.toDp() } },
         ) {
-            if (miniVisible) MiniPlayer(onExpand = {
-                if (galleryId != null) GalleryPlayerActivity.start(context, galleryId) else nav.navigate(PlayerRoute) { launchSingleTop = true }
-            })
+            if (miniVisible) MiniPlayer(onExpand = ::expandPlayer)
             if (onTab && !barHidden.value && !rail) {
                 FloatingNavBar(tabs, selectedTab, onSelect = { selectTab(it) }, badges = mapOf(1 to activeCount))
-            } else if (miniVisible) Spacer(Modifier.navigationBarsPadding().height(8.dp))
+            } else if (miniVisible) Spacer(Modifier.navigationBarsPadding().height(MaterialTheme.spacing.sm))
         }
     }
     }

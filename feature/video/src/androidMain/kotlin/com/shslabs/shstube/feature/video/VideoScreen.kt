@@ -62,7 +62,6 @@ import com.shslabs.shstube.core.model.VideoDetails
 import com.shslabs.shstube.core.playerui.FullscreenEffect
 import com.shslabs.shstube.core.playerui.PlayerOption
 import com.shslabs.shstube.core.playerui.QualityMenu
-import com.shslabs.shstube.core.playerui.UpNext
 import kotlinx.coroutines.launch
 import com.shslabs.shstube.core.playerui.AutoPipEffect
 import com.shslabs.shstube.core.playerui.LocalPipMode
@@ -91,13 +90,28 @@ fun VideoScreen(
     onChannel: (String) -> Unit,
     /** The player's picture-in-picture button: the video goes on in the floating window. */
     onPip: () -> Unit = {},
-    /** Plays another video in place of this one (Next, autoplay). */
-    onPlayNext: (MediaItem) -> Unit = onOpen,
 ) {
     val vm = koinViewModel<VideoViewModel>(key = url)
-    LaunchedEffect(url) { vm.load(url) }
+    LaunchedEffect(url) { vm.loadInitial(url) }
     val details by vm.details.collectAsStateWithLifecycle()
     val playback by vm.player.state.collectAsStateWithLifecycle()
+    var attachedToPlayback by remember(vm) { mutableStateOf(false) }
+    LaunchedEffect(playback.current?.id, details) {
+        val current = playback.current
+        if (current == null) {
+            if (attachedToPlayback) onBack()
+            return@LaunchedEffect
+        }
+        val shown = (details as? LoadState.Success)?.data?.item
+        val currentUrl = current.historyKey ?: current.id.removePrefix("web:")
+        val shownUrl = shown?.url ?: url
+        val sameVideo = currentUrl == shownUrl ||
+            com.shslabs.shstube.core.common.Urls.youtubeVideoId(currentUrl)?.let {
+                it == com.shslabs.shstube.core.common.Urls.youtubeVideoId(shownUrl)
+            } == true
+        if (current.id.startsWith("web:") && sameVideo) attachedToPlayback = true
+        else if (attachedToPlayback) vm.followCurrent(current)
+    }
     val sheet = koinInject<DownloadSheetController>()
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
@@ -109,8 +123,8 @@ fun VideoScreen(
     val saved by vm.savedFlow.collectAsStateWithLifecycle()
     // SponsorBlock: a short note each time a sponsor / intro / … part was skipped.
     LaunchedEffect(vm) { vm.skipped.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() } }
-    if (details is LoadState.Success) AutoPipEffect(vm.player, playback)
-    // Back closes the video; only the picture-in-picture button sends it to the floating window.
+    if (details is LoadState.Success || attachedToPlayback) AutoPipEffect(vm.player, playback)
+    // Back leaves playback in the service; only the picture-in-picture button opens the floating window.
     fun leave(toPip: Boolean = false) {
         if (toPip) { onPip(); return }
         onBack()
@@ -130,19 +144,18 @@ fun VideoScreen(
     val captionMenu = (details as? LoadState.Success)?.data?.subtitles?.takeIf { it.isNotEmpty() }?.let {
         com.shslabs.shstube.core.playerui.CaptionMenu(it, caption, vm::setCaption)
     }
-    // Playing a local playlist: its next video, always autoplayed; otherwise YouTube's first suggestion.
-    val queued = remember(url) { com.shslabs.shstube.core.navigation.VideoQueue.nextAfter(url) }
-    val inQueue = remember(url) { com.shslabs.shstube.core.navigation.VideoQueue.position(url) }
-    val related = queued ?: (details as? LoadState.Success)?.data?.related.orEmpty().firstOrNull { it.kind == com.shslabs.shstube.core.model.ItemKind.VIDEO && !it.isLive }
-    val autoplayLocked = inQueue != null && queued != null
-    val autoplayOn = if (autoplayLocked) true else appSettings.autoplayNext
+    // Every Next control uses the same Media3 queue, including notification and background transitions.
+    val shownUrl = (details as? LoadState.Success)?.data?.item?.url ?: url
+    val inQueue = com.shslabs.shstube.core.navigation.VideoQueue.position(shownUrl)
+    val nextItem = playback.queue.getOrNull(playback.index + 1)
+    val autoplayLocked = inQueue != null && com.shslabs.shstube.core.navigation.VideoQueue.autoplayLocked
+    val autoplayOn = autoplayLocked || appSettings.autoplayNext
     var savePlaylist by remember { mutableStateOf(false) }
-    // YouTube's player extras: Quality, the autoplay switch, Next = the first suggestion (with "Up next" at the end).
+    // Quality, autoplay preference, and Next all control the existing session queue.
     val qualityMenu = vm.qualities().takeIf { it.isNotEmpty() }?.let { q ->
         QualityMenu(if (currentQuality == "Auto") vm.autoLabel() else currentQuality, q) { vm.setQuality(it) }
     }
-    val nextVideo: (() -> Unit)? = related?.let { r -> { onPlayNext(r) } }
-    val upNext = related?.let { r -> UpNext(r.title, r.thumbnail) { onPlayNext(r) } }
+    val nextVideo: (() -> Unit)? = nextItem?.let { { vm.player.next() } }
     val onAutoplay: (Boolean) -> Unit = { v -> scope.launch { settingsRepo.update { it.copy(autoplayNext = v) } } }
     val playerOptions = listOf(
         PlayerOption(if (saved) QtIcons.Bookmark else QtIcons.BookmarkBorder, if (saved) "Saved to Watch later" else "Watch later", saved) {
@@ -163,7 +176,7 @@ fun VideoScreen(
     if (fullscreen) {
         VideoPlayerBox(vm.player, playback, Modifier.fillMaxSize(), fullscreen = true, onToggleFullscreen = { fullscreen = false },
             showPrevNext = false, onRetry = vm::retry, options = playerOptions, onPip = { leave(toPip = true) },
-            quality = qualityMenu, autoplay = autoplayOn, autoplayLocked = autoplayLocked, onAutoplayChange = onAutoplay, onNext = nextVideo, upNext = upNext, captions = captionMenu)
+            quality = qualityMenu, autoplay = autoplayOn, autoplayLocked = autoplayLocked, onAutoplayChange = onAutoplay, onNext = nextVideo, captions = captionMenu)
         return
     }
 
@@ -171,10 +184,10 @@ fun VideoScreen(
         // Tablets and phones in landscape: the player keeps the page's width and leaves room for the title below.
         Box(Modifier.fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
         Box(Modifier.readableWidth(960.dp).heightIn(max = 540.dp).aspectRatio(16f / 9f).background(Color.Black)) {
-            if (details is LoadState.Success) {
+            if (details is LoadState.Success || attachedToPlayback) {
                 VideoPlayerBox(vm.player, playback, Modifier.fillMaxSize(), onToggleFullscreen = { fullscreen = true },
                     onCollapse = { leave() }, showPrevNext = false, onRetry = vm::retry, options = playerOptions, onPip = { leave(toPip = true) },
-                    quality = qualityMenu, autoplay = autoplayOn, autoplayLocked = autoplayLocked, onAutoplayChange = onAutoplay, onNext = nextVideo, upNext = upNext, captions = captionMenu)
+                    quality = qualityMenu, autoplay = autoplayOn, autoplayLocked = autoplayLocked, onAutoplayChange = onAutoplay, onNext = nextVideo, captions = captionMenu)
             } else if (details is LoadState.Loading) PlayerLoading(previewThumbnail)
             IconButton(onClick = { leave() }, modifier = Modifier.align(Alignment.TopStart)) {
                 if (details !is LoadState.Success) Icon(QtIcons.ArrowBack, "Back", tint = Color.White)
@@ -196,7 +209,7 @@ fun VideoScreen(
                         ) {
                             Icon(QtIcons.PlaylistPlay, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
                             Text("${com.shslabs.shstube.core.navigation.VideoQueue.name} · ${inQueue.first} / ${inQueue.second}" +
-                                if (queued == null) " · last video" else "",
+                                if (nextItem == null) " · last video" else "",
                                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp))
                         }
@@ -273,7 +286,10 @@ fun VideoScreen(
                     }
                     item { Text("Up next", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(16.dp)) }
                     items(v.related, key = { it.url }) { r ->
-                        MediaRow(r, onClick = { onOpen(r) }, onDownload = { sheet.open(r) })
+                        MediaRow(r, onClick = {
+                            com.shslabs.shstube.core.navigation.VideoQueue.startFeed("Up next", v.related, r)
+                            onOpen(r)
+                        }, onDownload = { sheet.open(r) })
                     }
                 }
                 if (showAbout) AboutSheet(v, vm, onDismiss = { showAbout = false }, onChannel = onChannel)

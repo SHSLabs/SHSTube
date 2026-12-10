@@ -226,7 +226,10 @@ private fun DiscoverTab(vm: HomeViewModel, actions: HomeActions, onDownload: (Me
         }
         if (showTrending && (feed.items.isNotEmpty() || feed.loading)) item(key = "trending") {
             HomeSectionHeader("Recommended for you", onSeeTrending)
-            TrendingCarousel(feed.items.take(12), loading = feed.items.isEmpty(), onOpen = actions.openItem, onDownload = onDownload)
+            TrendingCarousel(feed.items.take(12), loading = feed.items.isEmpty(), onOpen = { item ->
+                com.shslabs.shstube.core.navigation.VideoQueue.startFeed("Recommended for you", feed.items, item)
+                actions.openItem(item)
+            }, onDownload = onDownload)
         }
         item(key = "features") {
             HomeSectionHeader("Do more with SHS Tube")
@@ -350,7 +353,10 @@ private fun FeedList(vm: HomeViewModel, actions: HomeActions, onDownload: (Media
                     items(ui.items.size, key = { ui.items[it].url }) { i ->
                         val item = ui.items[i]
                         HomeMediaCard(
-                            item, onOpen = { actions.openItem(item) }, onDownload = { onDownload(item) },
+                            item, onOpen = {
+                                com.shslabs.shstube.core.navigation.VideoQueue.startFeed("YouTube", ui.items, item)
+                                actions.openItem(item)
+                            }, onDownload = { onDownload(item) },
                             onChannel = item.uploaderUrl?.let { u -> { actions.openChannel(u) } },
                         )
                     }

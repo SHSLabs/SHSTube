@@ -118,7 +118,10 @@ fun SearchResultsScreen(
                 state.OnNearEnd { vm.loadMore() }
                 LazyColumn(mod, state = state) {
                     items(ui.items, key = { it.url }) { item ->
-                        Box(Modifier.animateItem()) { MediaRow(item, onClick = { onOpen(item) }, onDownload = { sheet.open(item) }) }
+                        Box(Modifier.animateItem()) { MediaRow(item, onClick = {
+                            com.shslabs.shstube.core.navigation.VideoQueue.startFeed("Search results", ui.items, item)
+                            onOpen(item)
+                        }, onDownload = { sheet.open(item) }) }
                     }
                     if (ui.loadingMore) item { FooterLoading() }
                 }

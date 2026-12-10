@@ -144,8 +144,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Left the app from a video without picture-in-picture: pause it unless Settings → Player → Background play is on.
-        if (!isChangingConfigurations && !PipState.floating.value && PipState.videoOnScreen.value && !player.prefs.backgroundPlay) player.pause()
+        // Honor Background play even when the video is collapsed into the mini-player.
+        val playback = player.state.value
+        if (!isChangingConfigurations && !PipState.floating.value && playback.current?.isVideo == true &&
+            !playback.audioOnly && !player.prefs.backgroundPlay) player.pause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -159,7 +161,12 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("open")?.let { open ->
             when {
                 open == "downloads" -> navigate(DownloadingRoute)
-                open == "player" -> navigate(PlayerRoute)
+                open == "player" -> {
+                    val current = player.state.value.current
+                    if (current?.isVideo == true && current.id.startsWith("web:")) {
+                        navigate(VideoRoute(current.historyKey ?: current.id.removePrefix("web:"), current.title, current.artwork))
+                    } else navigate(PlayerRoute)
+                }
                 open.startsWith("play:") -> navigate(LibraryRoute)
             }
             return

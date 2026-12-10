@@ -96,7 +96,7 @@ class PlayerController(
     private val positions = ConcurrentHashMap<String, Long>()
 
     init {
-        settingsRepo?.let { repo -> scope.launch { repo.settings.collect { prefs = it } } }
+        settingsRepo?.let { repo -> scope.launch { repo.settings.collect { prefs = it; updatePauseAtEnd() } } }
         // Follows the database, so clearing the history (Settings → Player) also stops resuming.
         history?.let { h ->
             scope.launch { h.entries.collect { list -> positions.keys.retainAll(list.mapTo(HashSet()) { it.key }); list.forEach { positions[it.key] = it.positionMs } } }
@@ -107,6 +107,8 @@ class PlayerController(
     private val _player = MutableStateFlow<Player?>(null)
     val player: StateFlow<Player?> = _player.asStateFlow()
     private var queue: List<PlayItem> = emptyList()
+    private var followsAutoplayPreference = false
+    private var pauseAtEndOfItems = false
     private var connecting = false
     private val pending = mutableListOf<(MediaController) -> Unit>()
 
@@ -138,15 +140,23 @@ class PlayerController(
 
     fun connect() = withController { }
 
-    fun play(items: List<PlayItem>, startIndex: Int = 0, audioOnly: Boolean = false) = withController { c ->
+    fun play(
+        items: List<PlayItem>,
+        startIndex: Int = 0,
+        audioOnly: Boolean = false,
+        followAutoplayPreference: Boolean = false,
+    ) = withController { c ->
+        if (items.isEmpty() || startIndex !in items.indices) return@withController
         saveCurrentPosition()
         queue = items
+        followsAutoplayPreference = followAutoplayPreference
+        pauseAtEndOfItems = false
         val first = items.getOrNull(startIndex)
         // Each player sets its own modes after this (the gallery's "repeat the video"): never carry them into the next one.
         c.repeatMode = Player.REPEAT_MODE_OFF
         c.shuffleModeEnabled = false
-        PlaybackService.exo?.pauseAtEndOfMediaItems = false
         if (_sleep.value == SLEEP_STOPPED) _sleep.value = SLEEP_OFF
+        updatePauseAtEnd()
         val start = first?.let(::startPosition) ?: 0
         if (start > 0) resumeAtKeyframe(startSeek = true)
         // The preloader ranks items by queue position and preloads each where it will start.
@@ -163,6 +173,20 @@ class PlayerController(
         _state.update { it.copy(queue = items, index = startIndex, current = items.getOrNull(startIndex), error = null) }
     }
 
+    /** Changes quality/captions without replacing the queue or its autoplay policy. */
+    fun replaceCurrent(item: PlayItem, audioOnly: Boolean = state.value.audioOnly) = withController { c ->
+        val index = c.currentMediaItemIndex
+        if (index !in queue.indices || queue[index].id != item.id) return@withController
+        queue = queue.toMutableList().apply { set(index, item) }
+        // Inserting then removing forces a source reload even if only caption configuration changed.
+        c.addMediaItem(index + 1, item.toMediaItem())
+        c.seekTo(index + 1, item.startPositionMs)
+        c.removeMediaItem(index)
+        setAudioOnlyInternal(c, audioOnly)
+        recover(c)
+        sync(c)
+    }
+
     /**
      * Adds [items] to the playing queue: at the end, or right after the current one ([next]). Nothing playing yet:
      * they become the queue (paused at the first).
@@ -171,6 +195,9 @@ class PlayerController(
         if (items.isEmpty()) return@withController
         if (queue.isEmpty() || c.mediaItemCount == 0) {
             queue = items
+            followsAutoplayPreference = false
+            pauseAtEndOfItems = false
+            updatePauseAtEnd()
             c.setMediaItems(items.map { it.toMediaItem() }, 0, 0)
             c.prepare()
         } else {
@@ -249,11 +276,13 @@ class PlayerController(
      * Plays the current item again from where it was, choosing its tracks afresh: after [VideoDecoderPack] is installed,
      * video the phone couldn't decode now goes to the FFmpeg renderer.
      */
-    fun reloadCurrent() = withController { c ->
+    fun reloadCurrent() = withController {
+        val player = PlaybackService.exo ?: return@withController
         _state.update { it.copy(error = null, videoDecodeFailed = false) }
-        c.stop()
-        c.prepare()
-        c.play()
+        // Session Stop dismisses the queue; a source reload must stop only the underlying player.
+        player.stop()
+        player.prepare()
+        player.play()
     }
 
     /** After a file failed to play the player sits idle; moving to another item has to prepare it again. */
@@ -281,8 +310,16 @@ class PlayerController(
     /** Live position for smooth progress bars (the controller extrapolates it between updates). */
     val currentPositionMs: Long get() = _player.value?.currentPosition?.coerceAtLeast(0) ?: 0
 
-    /** Stop at the end of each item instead of moving on ("autoplay off"). */
-    fun setPauseAtEndOfItems(on: Boolean) { PlaybackService.exo?.pauseAtEndOfMediaItems = on }
+    /** Stop at the end of each item instead of moving on (gallery end modes). */
+    fun setPauseAtEndOfItems(on: Boolean) {
+        pauseAtEndOfItems = on
+        updatePauseAtEnd()
+    }
+
+    private fun updatePauseAtEnd() {
+        PlaybackService.exo?.pauseAtEndOfMediaItems = pauseAtEndOfItems ||
+            (followsAutoplayPreference && !prefs.autoplayNext) || _sleep.value == SLEEP_END_OF_ITEM
+    }
 
     /** For an [android.media.audiofx.Equalizer]; 0 when unknown. */
     val audioSessionId: Int get() = PlaybackService.exo?.audioSessionId ?: 0
@@ -332,11 +369,15 @@ class PlayerController(
             .build()
     }
 
-    fun stop() = withController {
+    fun stop() = withController { stop(it) }
+
+    /** Direct service dispatch avoids calling back through MediaController for a native session Stop. */
+    internal fun stop(player: Player) {
         saveCurrentPosition()
-        it.stop()
-        it.clearMediaItems()
         queue = emptyList()
+        player.stop()
+        player.clearMediaItems()
+        _cues.value = ""
         _state.value = PlaybackState()
     }
 
@@ -463,7 +504,7 @@ class PlayerController(
         val unsupportedMime = videoGroups.firstOrNull()?.getTrackFormat(0)?.sampleMimeType
         _state.update {
             it.copy(
-                current = queue.getOrNull(idx) ?: it.current,
+                current = queue.getOrNull(idx).takeIf { p.mediaItemCount > 0 },
                 index = idx,
                 queue = queue,
                 isPlaying = p.isPlaying,
@@ -509,7 +550,7 @@ class PlayerController(
     fun setSleep(at: Long) {
         _sleep.value = at
         // "End of video": stop when this one ends, wherever the queue or repeat would go next.
-        PlaybackService.exo?.pauseAtEndOfMediaItems = at == SLEEP_END_OF_ITEM
+        updatePauseAtEnd()
     }
 
     private fun checkSleep(p: Player) {
@@ -521,8 +562,8 @@ class PlayerController(
                     (!p.isPlaying && p.duration > 0 && p.currentPosition >= p.duration - 600)
                 if (atEnd) {
                     p.pause()
-                    PlaybackService.exo?.pauseAtEndOfMediaItems = false
                     _sleep.value = SLEEP_STOPPED
+                    updatePauseAtEnd()
                 }
             }
         }

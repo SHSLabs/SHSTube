@@ -73,14 +73,20 @@ class PlaybackService : MediaSessionService() {
             .putExtra("open", "player")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         exo = player
-        // Keep native Next advertised: a SLOT_FORWARD preference replaces the platform skip action.
-        // Forward all state (including duration/position for system scrubbing), changing only queue-next dispatch.
+        // Native queue commands remain available to notification, lock-screen and external controllers.
+        // Forward all state (including duration/position for system scrubbing), sharing app skip/stop behavior.
         val sessionPlayer = object : ForwardingSimpleBasePlayer(player) {
+            override fun handleStop(): ListenableFuture<*> {
+                org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java).stop(player)
+                return Futures.immediateVoidFuture()
+            }
+
             override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
                 if (seekCommand == Player.COMMAND_SEEK_TO_NEXT || seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) {
                     org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java).next(player)
                     return Futures.immediateVoidFuture()
                 }
+                if (positionMs == C.TIME_UNSET) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
                 val boundedPositionMs = positionMs.coerceAtLeast(0).let { position ->
                     if (mediaItemIndex == player.currentMediaItemIndex) {
                         position.coerceAtMost(player.duration.takeIf { it >= 0 } ?: Long.MAX_VALUE)
@@ -92,6 +98,11 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(PendingIntent.getActivity(this, 7, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setMediaButtonPreferences(listOf(
+                CommandButton.Builder(CommandButton.ICON_NEXT)
+                    .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .setDisplayName("Next")
+                    .setSlots(CommandButton.SLOT_FORWARD)
+                    .build(),
                 CommandButton.Builder(CommandButton.ICON_STOP)
                     .setPlayerCommand(Player.COMMAND_STOP)
                     .setDisplayName("Dismiss")
@@ -99,17 +110,6 @@ class PlaybackService : MediaSessionService() {
                     .build(),
             ))
             .setCallback(object : MediaSession.Callback {
-                override fun onPlayerInteractionFinished(
-                    session: MediaSession,
-                    controllerInfo: MediaSession.ControllerInfo,
-                    playerCommands: Player.Commands,
-                ) {
-                    if (!session.isMediaNotificationController(controllerInfo)) return
-                    if (playerCommands.contains(Player.COMMAND_STOP)) {
-                        session.player.pause()
-                    }
-                }
-
                 // Controllers strip the URI; restore it from request metadata.
                 override fun onAddMediaItems(
                     mediaSession: MediaSession,
@@ -156,6 +156,11 @@ class PlaybackService : MediaSessionService() {
         override fun getSupportedTypes() = delegate.supportedTypes
 
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            OnlineVideo.pageUrl(checkNotNull(mediaItem.localConfiguration).uri)?.let { page ->
+                return OnlineVideoSource(mediaItem, page, this) {
+                    org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java)
+                }
+            }
             val audio = mediaItem.requestMetadata.extras?.getString(EXTRA_AUDIO_URI)
             if (audio.isNullOrBlank()) return delegate.createMediaSource(mediaItem)
             val progressive = ProgressiveMediaSource.Factory(dataSource)
