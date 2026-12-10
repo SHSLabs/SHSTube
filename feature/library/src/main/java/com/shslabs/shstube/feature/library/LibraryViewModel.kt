@@ -26,7 +26,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
-enum class LibraryFilter(val label: String) { ALL("All"), VIDEO("Video"), MUSIC("Music"), PICTURE("Pictures & more") }
+enum class LibraryFilter(val label: String) {
+    ALL("All"), PICTURE("Photos"), VIDEO("Videos"), MUSIC("Audio");
+
+    fun matches(task: DownloadTask): Boolean = when (this) {
+        ALL -> true
+        PICTURE -> task.type == ContentType.IMAGE
+        VIDEO -> task.type == ContentType.VIDEO
+        MUSIC -> task.type == ContentType.AUDIO
+    }
+}
 
 data class LibraryUi(
     val active: List<DownloadTask> = emptyList(),
@@ -36,6 +45,8 @@ data class LibraryUi(
     val loaded: Boolean = false,
     /** How far each file was watched (0..1), by file path, from the playback history. */
     val watched: Map<String, Float> = emptyMap(),
+    /** Counts use the same visible, completed records as the file list, before type and search filters. */
+    val counts: Map<LibraryFilter, Int> = emptyMap(),
 )
 
 class LibraryViewModel(
@@ -62,21 +73,18 @@ class LibraryViewModel(
     val speeds: StateFlow<Map<Long, Long>> = downloads.speeds
 
     val ui: StateFlow<LibraryUi> = combine(present, filter, query, watched) { all, f, q, w ->
-        val visible = all.filter { !it.inVault }
-        val done = visible.filter { it.status == DownloadStatus.COMPLETED }
-            .filter {
-                when (f) {
-                    LibraryFilter.ALL -> true
-                    LibraryFilter.MUSIC -> it.type == ContentType.AUDIO
-                    LibraryFilter.VIDEO -> it.type == ContentType.VIDEO
-                    LibraryFilter.PICTURE -> it.type == ContentType.IMAGE || it.type == ContentType.OTHER
-                }
-            }
+        val visible = all.filter { !it.inVault && it.deletedAt == 0L }
+        val completed = visible.filter { it.status == DownloadStatus.COMPLETED }
+        val done = completed.filter(f::matches)
             .filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }
-        LibraryUi(visible.filter { it.status != DownloadStatus.COMPLETED }, done, f, q, true, w)
+        LibraryUi(
+            active = visible.filter { it.status != DownloadStatus.COMPLETED },
+            done = done, filter = f, query = q, loaded = true, watched = w,
+            counts = LibraryFilter.entries.associateWith { section -> completed.count(section::matches) },
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
 
-    val active = library.downloads.map { l -> l.filter { it.status != DownloadStatus.COMPLETED } }
+    val active = library.downloads.map { l -> l.filter { it.status != DownloadStatus.COMPLETED && !it.inVault && it.deletedAt == 0L } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {

@@ -99,7 +99,7 @@ fun DownloadingScreen(onBack: () -> Unit) {
                 Icon(QtIcons.Downloading, null, Modifier.size(space.xxxxl), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Nothing downloading", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                 Text(
-                    "Finished files are in Home → More → Downloaded files", style = MaterialTheme.typography.bodyMedium,
+                    "Finished files are in the Downloads tab", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
             }
@@ -180,10 +180,13 @@ private fun DownloadCard(
                     )
                     AsyncImage(t.thumbnail, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 }
-                Text(
-                    t.title, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall,
-                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(space.xs)) {
+                    Text(
+                        t.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    DownloadSourceBadge(t)
+                }
             }
             val progressModifier = Modifier.fillMaxWidth().semantics { contentDescription = "Download progress for ${t.title}" }
             if (indeterminate) LinearProgressIndicator(

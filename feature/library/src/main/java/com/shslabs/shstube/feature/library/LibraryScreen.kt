@@ -33,7 +33,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -61,11 +63,12 @@ import coil3.compose.AsyncImage
 import com.shslabs.shstube.core.common.Format
 import com.shslabs.shstube.core.designsystem.IconTile
 import com.shslabs.shstube.core.designsystem.LocalQtExtras
-import com.shslabs.shstube.core.designsystem.QtChip
 import com.shslabs.shstube.core.designsystem.QtColors
 import com.shslabs.shstube.core.designsystem.QtIconButton
+import com.shslabs.shstube.core.designsystem.MonoTextStyle
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.pressable
+import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.model.ContentType
 import com.shslabs.shstube.core.model.DownloadStatus
 import com.shslabs.shstube.core.model.DownloadTask
@@ -147,7 +150,7 @@ fun LibraryScreen(
                     }
                 }
                 else -> Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 22.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Library", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                    Text("Downloads", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
                     QtIconButton(QtIcons.BookmarkBorder, "Watch later", onOpenSaved)
                     QtIconButton(QtIcons.Search, "Search", { searching = true })
                     QtIconButton(QtIcons.Checklist, "Select", { selection = emptySet() })
@@ -160,25 +163,34 @@ fun LibraryScreen(
                 ActiveCard(ui.active.first(), ui.active.size, speeds[ui.active.first().id] ?: 0, onOpenDownloading)
             }
             if (sel == null) item {
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.lg, vertical = MaterialTheme.spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+                ) {
                     items(LibraryFilter.entries) { f ->
-                        QtChip(
-                            f.label, ui.filter == f, { vm.filter.value = f },
-                            icon = when (f) {
-                                LibraryFilter.ALL -> null
-                                LibraryFilter.VIDEO -> QtIcons.Movie
-                                LibraryFilter.MUSIC -> QtIcons.MusicNote
-                                LibraryFilter.PICTURE -> QtIcons.Image
+                        FilterChip(
+                            selected = ui.filter == f,
+                            onClick = { vm.filter.value = f },
+                            modifier = Modifier.heightIn(min = MaterialTheme.spacing.xxxxxl),
+                            shape = MaterialTheme.shapes.medium,
+                            label = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
+                                    Text(f.label)
+                                    Text("${ui.counts[f] ?: 0}", style = MonoTextStyle)
+                                }
                             },
                         )
                     }
                 }
             }
+            if (!ui.loaded) item {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg))
+            }
             if (ui.loaded && ui.done.isEmpty()) item {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     EmptyBox(
                         if (ui.query.isNotBlank()) "No matches" else "No downloads yet",
-                        if (ui.query.isNotBlank()) "Try another name" else "Videos and music you download appear here",
+                        if (ui.query.isNotBlank()) "Try another name" else "Downloaded photos, videos and audio appear here",
                         Modifier.fillMaxWidth().padding(top = 48.dp), QtIcons.VideoLibrary,
                     )
                     if (ui.query.isBlank() && ui.filter == LibraryFilter.ALL) com.shslabs.shstube.core.designsystem.PillButton(
@@ -277,6 +289,7 @@ private fun ActiveCard(task: DownloadTask, count: Int, speed: Long, onClick: () 
             FileThumb(task, Modifier.width(96.dp).aspectRatio(16f / 9f))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(task.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                DownloadSourceBadge(task, Modifier.padding(top = MaterialTheme.spacing.xs))
                 GradientProgress(task.progress, Modifier.fillMaxWidth().padding(vertical = 8.dp))
                 Row {
                     Text(statusText(task, speed), style = MaterialTheme.typography.labelSmall,
@@ -353,6 +366,7 @@ private fun DoneRow(task: DownloadTask, watched: Float?, selected: Boolean?, onC
         FileThumb(task, Modifier.width(124.dp).aspectRatio(16f / 9f))
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            DownloadSourceBadge(task, Modifier.padding(top = MaterialTheme.spacing.xs))
             Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 task.quality?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,

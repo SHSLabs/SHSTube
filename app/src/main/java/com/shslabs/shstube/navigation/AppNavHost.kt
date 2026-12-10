@@ -105,7 +105,7 @@ import org.koin.compose.koinInject
 
 private val tabs = listOf(
     NavTab(HomeRoute, "Home", QtIcons.Home, QtIcons.Home),
-    NavTab(DownloadingRoute, "Downloads", QtIcons.Download, QtIcons.Download),
+    NavTab(LibraryRoute, "Downloads", QtIcons.Download, QtIcons.Download),
     NavTab(SettingsRoute, "Settings", QtIcons.Settings, QtIcons.Settings),
     NavTab(MeRoute, "Me", QtIcons.Person, QtIcons.Person),
 )
@@ -140,7 +140,7 @@ fun AppNavHost(nav: NavHostController) {
     // Loaded includes playing, buffering, paused and ended; closing clears the item and its space.
     val miniVisible = showMini && !barHidden.value && playing.current != null
     val activeCount by remember(library) {
-        library.downloads.map { l -> l.count { it.status != DownloadStatus.COMPLETED && it.deletedAt == 0L } }
+        library.downloads.map { l -> l.count { it.status != DownloadStatus.COMPLETED && !it.inVault && it.deletedAt == 0L } }
     }.collectAsStateWithLifecycle(0)
 
     fun openUrl(url: String) {
