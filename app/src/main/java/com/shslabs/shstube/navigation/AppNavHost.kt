@@ -153,6 +153,13 @@ fun AppNavHost(nav: NavHostController) {
         nav.navigate(router.routeFor(url))
     }
     fun downloadUrl(url: String) = nav.navigate(router.routeForPasted(url))
+    fun openBrowserLibraryPage(url: String) {
+        val browser = nav.previousBackStackEntry?.takeIf { it.destination.hasRoute(BrowserRoute::class) }
+        if (browser != null) {
+            browser.savedStateHandle["browser-new-tab"] = url
+            nav.popBackStack()
+        } else nav.navigate(BrowserRoute(url))
+    }
     fun openItem(item: MediaItem) = nav.navigate(
         when (item.kind) {
             ItemKind.VIDEO -> VideoRoute(item.url, item.title.ifBlank { null }, item.thumbnail)
@@ -444,6 +451,7 @@ fun AppNavHost(nav: NavHostController) {
             }
             composable<BrowserRoute> { e ->
                 val r = e.toRoute<BrowserRoute>()
+                val newTab by e.savedStateHandle.getStateFlow<String?>("browser-new-tab", null).collectAsStateWithLifecycle()
                 BrowserScreen(
                     r.url,
                     autoDownload = r.autoDownload,
@@ -452,11 +460,14 @@ fun AppNavHost(nav: NavHostController) {
                     onOpenHistory = { nav.navigate(BrowserHistoryRoute) },
                     onOpenBookmarks = { nav.navigate(BookmarksRoute) },
                     onBulk = { name, links -> nav.navigate(BulkRoute(links.joinToString("\n"), name)) },
+                    openInNewTab = newTab,
+                    onOpenRequestHandled = { e.savedStateHandle["browser-new-tab"] = null },
                 )
             }
-            composable<SitesRoute> { SitesScreen(nav::popBackStack, onOpen = ::openUrl, onHistory = { nav.navigate(BrowserHistoryRoute) }) }
-            composable<BrowserHistoryRoute> { HistoryScreen(nav::popBackStack, onOpen = ::openUrl) }
-            composable<BookmarksRoute> { BookmarksScreen(nav::popBackStack, onOpen = ::openUrl) }
+            composable<SitesRoute> { SitesScreen(nav::popBackStack, onOpen = ::openUrl,
+                onHistory = { nav.navigate(BrowserHistoryRoute) }, onBookmarks = { nav.navigate(BookmarksRoute) }) }
+            composable<BrowserHistoryRoute> { HistoryScreen(nav::popBackStack, onOpen = ::openBrowserLibraryPage) }
+            composable<BookmarksRoute> { BookmarksScreen(nav::popBackStack, onOpen = ::openBrowserLibraryPage) }
             composable<StatusSaverRoute> { StatusSaverScreen(nav::popBackStack) }
         }
         }

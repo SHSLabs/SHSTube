@@ -21,11 +21,11 @@ import com.shslabs.shstube.core.extractor.StreamResolver
 import com.shslabs.shstube.core.extractor.WebMediaFinder
 import com.shslabs.shstube.core.model.DownloadOption
 import com.shslabs.shstube.core.model.FormatKind
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -55,6 +55,7 @@ data class BrowserUi(
     val title: String = "",
     val progress: Int = 0,
     val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
     /** The video the user is actually watching; null on listing pages or before playback starts. */
     val mainVideo: PageVideo? = null,
     /** The video the page declares in its player data (known before playback starts). */
@@ -63,9 +64,8 @@ data class BrowserUi(
     val sniffed: List<SniffedMedia> = emptyList(),
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class BrowserViewModel(
-    private val repo: BrowserRepository,
+    private val repo: BrowserLibraryStore,
     private val sheet: DownloadSheetController,
     private val adBlock: BrowserAdBlockRepository,
     private val instagram: InstagramFetcher,
@@ -98,8 +98,19 @@ class BrowserViewModel(
     /** The WebView's own User-Agent; media servers often check it matches the session's cookies. */
     var userAgent: String? = null
 
-    val bookmarked = currentUrl.flatMapLatest { repo.isBookmarked(it) }
+    val bookmarked = combine(currentUrl, repo.state) { url, library -> library.bookmarks.any { it.url == url } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val libraryError = repo.state.map { it.error }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** Inactive tabs keep their page state without opening media sheets in the foreground. */
+    var active = true
+        set(value) {
+            val becameActive = value && !field
+            field = value
+            if (becameActive) maybeAutoDownload()
+        }
+    private var lastRecordedUrl: String? = null
 
     private fun sessionHeaders(mediaUrl: String): Map<String, String> = buildMap {
         put("Referer", _ui.value.url)
@@ -108,20 +119,33 @@ class BrowserViewModel(
     }
 
     fun onPageStarted(url: String) {
+        lastRecordedUrl = null
         onNavigated(url)
         instagramPageAttempts.remove(url)
         instagramOpened = null
         instagramResult = null
         instagramFailed = null
         // Public posts need no completed WebView document. The page/session fallback waits for page completion.
-        if (autoDownload && !autoDone && InstagramReader.isSupportedUrl(url)) viewModelScope.launch {
+        if (active && autoDownload && !autoDone && InstagramReader.isSupportedUrl(url)) viewModelScope.launch {
             if (!autoDone && openInstagram(url, allowPageFetch = false)) autoDone = true
         }
     }
 
-    fun onUrlChanged(url: String, title: String?) {
+    fun onUrlChanged(url: String, title: String?, record: Boolean = false) {
         onNavigated(url)
         if (title != null) _ui.update { it.copy(title = title) }
+        if (record) recordVisit(url, title)
+    }
+
+    fun restorePage(url: String, title: String?) {
+        onUrlChanged(url, title)
+        lastRecordedUrl = url
+    }
+
+    private fun recordVisit(url: String, title: String?) {
+        if (!recordHistory || lastRecordedUrl == url || !BrowserLibraryStore.isWebPage(url)) return
+        lastRecordedUrl = url
+        viewModelScope.launch { repo.recordVisit(title.orEmpty(), url) }
     }
 
     /** New page: forget the previous page's video, keep only requests from the last moments (SPA navigations). */
@@ -139,7 +163,7 @@ class BrowserViewModel(
                 instagramResult = null
                 instagramFailed = null
                 instagramPageAttempts.clear()
-                s.copy(url = url, mainVideo = null, pageMedia = null, pageImage = null, sniffed = s.sniffed.filter { it.seenAt >= recent })
+                s.copy(url = url, title = "", mainVideo = null, pageMedia = null, pageImage = null, sniffed = s.sniffed.filter { it.seenAt >= recent })
             }
         }
     }
@@ -148,12 +172,13 @@ class BrowserViewModel(
     var recordHistory = true
 
     fun onPageFinished(url: String, title: String?) {
+        onNavigated(url)
         // Redirects (a share link → the post) are done by now: this is the page the link stands for.
         if (autoDownload && autoPage == null && !isRedirector(url)) autoPage = pathOf(url)
         _ui.update { it.copy(title = title.orEmpty()) }
-        if (recordHistory) viewModelScope.launch { repo.recordVisit(title.orEmpty(), url) }
+        recordVisit(url, title)
         // Shared or pasted Instagram post: its photos and videos come from the post itself, no need to wait for playback.
-        if (autoDownload && !autoDone && InstagramReader.isSupportedUrl(url)) viewModelScope.launch {
+        if (active && autoDownload && !autoDone && InstagramReader.isSupportedUrl(url)) viewModelScope.launch {
             if (autoDone) return@launch
             if (openInstagram(url)) autoDone = true
             else instagramFailed = url
@@ -172,7 +197,7 @@ class BrowserViewModel(
 
     /** One coordinated reader attempt per document/session; generic fallback never repeats a failed pair. */
     private suspend fun openInstagram(url: String, allowPageFetch: Boolean = true): Boolean = instagramLock.withLock {
-        if (!InstagramReader.isSupportedUrl(url)) return@withLock false
+        if (!active || !InstagramReader.isSupportedUrl(url)) return@withLock false
         if (instagramOpened == url) return@withLock true
         instagramResult?.takeIf { it.first == url && System.currentTimeMillis() - instagramResultAt < 120_000 }?.let {
             sheet.openDirect(it.second)
@@ -193,7 +218,7 @@ class BrowserViewModel(
         com.shslabs.shstube.core.common.QtLog.i("InstagramTiming",
             "browser reader ${if (post == null) "miss" else "success"} in ${System.currentTimeMillis() - started} ms")
         // A navigation during extraction must not reopen the old post's sheet.
-        if (post == null || pathOf(_ui.value.url) != pathOf(url)) return@withLock false
+        if (!active || post == null || pathOf(_ui.value.url) != pathOf(url)) return@withLock false
         val target = post.sheetTarget(url, instagram)
         instagramResult = url to target
         instagramResultAt = System.currentTimeMillis()
@@ -202,7 +227,13 @@ class BrowserViewModel(
         true
     }
 
-    fun onProgress(p: Int, canGoBack: Boolean) = _ui.update { it.copy(progress = p, canGoBack = canGoBack) }
+    fun onProgress(p: Int, canGoBack: Boolean, canGoForward: Boolean) = _ui.update {
+        it.copy(progress = p, canGoBack = canGoBack, canGoForward = canGoForward)
+    }
+
+    fun onTitleChanged(title: String?) {
+        if (!title.isNullOrBlank()) _ui.update { it.copy(title = title) }
+    }
 
     /** Network-level sniffing: playlists and media files the page requests. */
     fun onMediaRequest(url: String) {
@@ -274,7 +305,7 @@ class BrowserViewModel(
     private var autoDone = false
 
     private fun maybeAutoDownload() {
-        if (!autoDownload || autoDone) return
+        if (!active || !autoDownload || autoDone) return
         val s = _ui.value
         // An Instagram post is read from the post itself (onPageFinished); the video detection is its fallback.
         if (InstagramReader.isSupportedUrl(s.url) && instagramFailed != s.url) return
@@ -285,6 +316,7 @@ class BrowserViewModel(
     }
 
     fun toggleBookmark() = viewModelScope.launch { repo.toggleBookmark(_ui.value.title, _ui.value.url) }
+    fun reloadLibrary() = viewModelScope.launch { repo.load() }
 
     /** Download button: native extraction for supported pages, otherwise the video that is playing. */
     fun download(isNativePage: Boolean) {
@@ -374,13 +406,13 @@ class BrowserViewModel(
     }
 }
 
-class SitesViewModel(private val repo: BrowserRepository) : ViewModel() {
+class SitesViewModel(private val repo: BrowserRepository, private val library: BrowserLibraryStore) : ViewModel() {
     val sites = repo.sites.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val history = repo.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val bookmarks = repo.bookmarks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val libraryState = library.state.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BrowserLibraryState())
     fun add(name: String, url: String) = viewModelScope.launch { repo.addSite(name, url) }
     fun delete(ids: List<Long>) = viewModelScope.launch { repo.deleteSites(ids) }
-    fun deleteHistory(id: Long) = viewModelScope.launch { repo.deleteHistory(id) }
-    fun clearHistory() = viewModelScope.launch { repo.clearHistory() }
-    fun removeBookmark(url: String) = viewModelScope.launch { repo.removeBookmark(url) }
+    fun deleteHistory(id: Long) = viewModelScope.launch { library.deleteHistory(id) }
+    fun clearHistory() = viewModelScope.launch { library.clearHistory() }
+    fun removeBookmark(url: String) = viewModelScope.launch { library.removeBookmark(url) }
+    fun reloadLibrary() = viewModelScope.launch { library.load() }
 }

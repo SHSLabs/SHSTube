@@ -4,7 +4,6 @@ import com.shslabs.shstube.core.designsystem.QtIconButton
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -21,6 +19,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.shslabs.shstube.core.designsystem.spacing
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,10 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import com.shslabs.shstube.core.model.isBuiltInYouTubeUrl
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shslabs.shstube.core.common.Urls
 import com.shslabs.shstube.core.ui.BrandTile
@@ -49,11 +48,11 @@ import java.util.Date
 
 @Composable
 fun SiteIcon(name: String, url: String = name) {
-    BrandTile(if (brandFor(name) != null) name else url, size = 46.dp, label = name)
+    BrandTile(if (brandFor(name) != null) name else url, size = MaterialTheme.spacing.xxxxxl, label = name)
 }
 
 @Composable
-fun SitesScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onHistory: () -> Unit) {
+fun SitesScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onHistory: () -> Unit, onBookmarks: () -> Unit) {
     val vm = koinViewModel<SitesViewModel>()
     val sites by vm.sites.collectAsStateWithLifecycle()
     var deleting by remember { mutableStateOf<Set<Long>?>(null) }
@@ -61,6 +60,7 @@ fun SitesScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onHistory: () -> U
     Scaffold(topBar = {
         val d = deleting
         if (d == null) QtTopBar("Sites", onBack) {
+            QtIconButton(QtIcons.Bookmark, "Bookmarks", onBookmarks)
             QtIconButton(QtIcons.History, "History", onHistory)
             QtIconButton(QtIcons.Delete, "Delete", { deleting = emptySet() })
             QtIconButton(QtIcons.Add, "Add", { adding = true })
@@ -75,11 +75,12 @@ fun SitesScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onHistory: () -> U
                     Modifier.fillMaxWidth().clickable {
                         val d = deleting
                         if (d != null) deleting = if (s.id in d) d - s.id else d + s.id else onOpen(s.url)
-                    }.padding(horizontal = 16.dp, vertical = 10.dp),
+                    }.heightIn(min = MaterialTheme.spacing.xxxxxl)
+                        .padding(horizontal = MaterialTheme.spacing.lg, vertical = MaterialTheme.spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SiteIcon(s.name, s.url)
-                    Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                    Column(Modifier.weight(1f).padding(horizontal = MaterialTheme.spacing.lg)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(s.name, style = MaterialTheme.typography.bodyLarge)
                             // The app's own YouTube is the one to use; the website ("YouTube Web") is there for signing in.
@@ -106,7 +107,7 @@ fun SitesScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onHistory: () -> U
             text = {
                 Column {
                     OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
-                    OutlinedTextField(url, { url = it }, label = { Text("Address") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
+                    OutlinedTextField(url, { url = it }, label = { Text("Address") }, singleLine = true, modifier = Modifier.padding(top = MaterialTheme.spacing.sm))
                 }
             },
             confirmButton = {
@@ -122,21 +123,51 @@ fun SitesScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onHistory: () -> U
 @Composable
 fun HistoryScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val vm = koinViewModel<SitesViewModel>()
-    val history by vm.history.collectAsStateWithLifecycle()
-    var confirm by remember { mutableStateOf(false) }
+    val library by vm.libraryState.collectAsStateWithLifecycle()
+    val history = library.history
+    var query by rememberSaveable { mutableStateOf("") }
+    val matches = remember(history, query) {
+        val search = query.trim()
+        history.filter { it.title.contains(search, ignoreCase = true) || it.url.contains(search, ignoreCase = true) }
+    }
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val spacing = MaterialTheme.spacing
+    val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     Scaffold(topBar = {
-        QtTopBar("History", onBack) { if (history.isNotEmpty()) TextButton(onClick = { confirm = true }) { Text("Clear all") } }
+        QtTopBar("History", onBack) {
+            if (history.isNotEmpty()) TextButton(onClick = { confirm = true }) { Text("Clear all") }
+        }
     }) { pad ->
-        if (history.isEmpty()) EmptyBox("No browsing history", modifier = Modifier.fillMaxSize().padding(pad), icon = QtIcons.History)
-        else LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            items(history, key = { it.id }) { h ->
-                Row(Modifier.fillMaxWidth().clickable { onOpen(h.url) }.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                        Text(h.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(Urls.host(h.url).orEmpty() + " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(h.visitedAt)),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, label = { Text("Search history") },
+                singleLine = true, leadingIcon = { Icon(QtIcons.Search, null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(QtIcons.Close, "Clear history search") }
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.lg, vertical = spacing.sm),
+            )
+            BrowserLibraryFeedback(library, vm::reloadLibrary)
+            when {
+                library.loading -> Unit
+                history.isEmpty() && library.error == null -> EmptyBox("No browsing history", modifier = Modifier.fillMaxSize(), icon = QtIcons.History)
+                matches.isEmpty() && history.isNotEmpty() -> EmptyBox("No matching history", "Search by page title or address", Modifier.fillMaxSize(), icon = QtIcons.Search)
+                else -> LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(matches, key = { it.id }) { entry ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = spacing.xxxxxl).clickable { onOpen(entry.url) }.padding(start = spacing.lg),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(vertical = spacing.md)) {
+                                Text(entry.title.ifBlank { entry.url }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(entry.url, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(dateFormat.format(Date(entry.visitedAt)), style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { vm.deleteHistory(entry.id) }) { Icon(QtIcons.Close, "Remove history entry: ${entry.title}") }
+                        }
                     }
-                    QtIconButton(QtIcons.Close, "Remove", { vm.deleteHistory(h.id) })
                 }
             }
         }
@@ -147,19 +178,45 @@ fun HistoryScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
 @Composable
 fun BookmarksScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val vm = koinViewModel<SitesViewModel>()
-    val list by vm.bookmarks.collectAsStateWithLifecycle()
-    Scaffold(topBar = { QtTopBar("Saved", onBack) }) { pad ->
-        if (list.isEmpty()) EmptyBox("Nothing saved yet", "Use “Save page” or “Watch later” to keep pages here", Modifier.fillMaxSize().padding(pad))
-        else LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            items(list, key = { it.id }) { b ->
-                Row(Modifier.fillMaxWidth().clickable { onOpen(b.url) }.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                        Text(b.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(Urls.host(b.url).orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val library by vm.libraryState.collectAsStateWithLifecycle()
+    val spacing = MaterialTheme.spacing
+    Scaffold(topBar = { QtTopBar("Bookmarks", onBack) }) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            BrowserLibraryFeedback(library, vm::reloadLibrary)
+            when {
+                library.loading -> Unit
+                library.bookmarks.isEmpty() && library.error == null -> EmptyBox(
+                    "No bookmarks", "Use “Bookmark page” in the browser to save the current page", Modifier.fillMaxSize(), icon = QtIcons.BookmarkBorder)
+                else -> LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(library.bookmarks, key = { it.id }) { bookmark ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = spacing.xxxxxl).clickable { onOpen(bookmark.url) }.padding(start = spacing.lg),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(vertical = spacing.md)) {
+                                Text(bookmark.title.ifBlank { bookmark.url }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(bookmark.url, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { vm.removeBookmark(bookmark.url) }) { Icon(QtIcons.Close, "Delete bookmark: ${bookmark.title}") }
+                        }
                     }
-                    QtIconButton(QtIcons.Close, "Remove", { vm.removeBookmark(b.url) })
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BrowserLibraryFeedback(state: BrowserLibraryState, onRetry: () -> Unit) {
+    if (state.loading) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("Loading bookmarks and history…", Modifier.padding(MaterialTheme.spacing.lg), style = MaterialTheme.typography.bodyMedium)
+    }
+    state.error?.let { error ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.lg), verticalAlignment = Alignment.CenterVertically) {
+            Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onRetry) { Text("Retry") }
         }
     }
 }
@@ -169,7 +226,8 @@ fun BookmarksScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
 private fun SiteTag(text: String, color: androidx.compose.ui.graphics.Color) {
     Text(
         text, style = MaterialTheme.typography.labelSmall, color = color,
-        modifier = Modifier.padding(start = 8.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 2.dp),
+        modifier = Modifier.padding(start = MaterialTheme.spacing.sm).clip(MaterialTheme.shapes.extraSmall)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = MaterialTheme.spacing.sm, vertical = MaterialTheme.spacing.xs),
     )
 }

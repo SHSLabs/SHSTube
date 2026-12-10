@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.Spacer
 import com.shslabs.shstube.core.common.Format
 import com.shslabs.shstube.core.designsystem.PillButton
 import androidx.compose.foundation.background
-import com.shslabs.shstube.core.designsystem.pressable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
@@ -40,8 +39,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.IconButton
+import com.shslabs.shstube.core.designsystem.spacing
+import com.shslabs.shstube.core.designsystem.MotionTokens
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
@@ -55,13 +59,13 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +79,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -247,8 +250,9 @@ private class PageFetcher {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserScreen(
+internal fun BrowserPage(
     startUrl: String,
+    fallbackUrl: String = startUrl,
     autoDownload: Boolean = false,
     onClose: () -> Unit,
     onOpenVideo: (String) -> Unit,
@@ -260,11 +264,32 @@ fun BrowserScreen(
     stateKey: String = startUrl,
     /** "Download all on this page": a bulk download of these links, in a folder of this name. */
     onBulk: ((name: String, links: List<String>) -> Unit)? = null,
+    active: Boolean = true,
+    viewModelOwner: androidx.lifecycle.ViewModelStoreOwner,
+    navigationState: Bundle,
+    onSaveNavigation: (Bundle) -> Unit,
+    onPageState: (BrowserUi) -> Unit,
+    onNewTab: (String) -> Unit,
 ) {
-    val vm = koinViewModel<BrowserViewModel>(key = stateKey)
+    val vm = koinViewModel<BrowserViewModel>(key = stateKey, viewModelStoreOwner = viewModelOwner)
     val fetcher = remember { PageFetcher() }
-    LaunchedEffect(Unit) { vm.autoDownload = autoDownload; vm.pageFetch = fetcher::fetch; vm.apiFetch = fetcher::fetchWith; vm.recordHistory = !silent }
+    remember(vm, fetcher) {
+        vm.autoDownload = autoDownload
+        vm.pageFetch = fetcher::fetch
+        vm.apiFetch = fetcher::fetchWith
+        vm.recordHistory = !silent
+        vm.active = active
+        true
+    }
+    SideEffect { vm.active = active }
+    val context = LocalContext.current
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val pageState by rememberUpdatedState(onPageState)
+    LaunchedEffect(ui) { pageState(ui) }
+    val libraryError by vm.libraryError.collectAsStateWithLifecycle()
+    LaunchedEffect(libraryError, active) {
+        if (active) libraryError?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    }
     val saved by vm.bookmarked.collectAsStateWithLifecycle()
     val adBlock by vm.adBlockState.collectAsStateWithLifecycle()
     val adBlockEnabled = adBlock.enabledFor(ui.url)
@@ -272,11 +297,8 @@ fun BrowserScreen(
         (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) && !uri.host.isNullOrBlank()
     } }.getOrDefault(false)
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val koinPlayer = koinInject<com.shslabs.shstube.core.media.PlayerController>()
     var webView by remember { mutableStateOf<WebView?>(null) }
-    // Mutate this saved Bundle on disposal so the back-stack entry retains the latest navigation state.
-    val navigationState = rememberSaveable(stateKey) { Bundle() }
     var editing by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
     // Tapping the address edits it at once: keyboard up, the old address selected so typing replaces it.
@@ -289,6 +311,28 @@ fun BrowserScreen(
     var signIn by remember { mutableStateOf<WebView?>(null) }
     val signInWindows = remember { SignInWindows(context) { signIn = it } }
     val openVideo by rememberUpdatedState(onOpenVideo)
+    val isActive by rememberUpdatedState(active)
+    val newTab by rememberUpdatedState(onNewTab)
+    val saveNavigation by rememberUpdatedState(onSaveNavigation)
+    LaunchedEffect(active, webView) {
+        vm.active = active
+        webView?.let { view ->
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(view, silent || !active)
+        }
+        if (active) webView?.onResume()
+        else {
+            signInWindows.close()
+            webView?.webChromeClient?.onHideCustomView()
+            webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
+            webView?.onPause()
+        }
+    }
+
+    fun updateNavigation(view: WebView) {
+        vm.onProgress(view.progress, view.canGoBack(), view.canGoForward())
+        view.saveState(navigationState)
+        saveNavigation(Bundle(navigationState))
+    }
 
     // Pages whose address names one video that a native reader can read by itself (Dailymotion covers its
     // player with a sign-up wall in the WebView, so nothing ever plays there; Bilibili's player waits for a tap).
@@ -300,7 +344,7 @@ fun BrowserScreen(
     val canDownload = isNative || ui.mainVideo != null || ui.pageMedia != null ||
         com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(ui.url)
 
-    BackHandler {
+    BackHandler(enabled = active) {
         when {
             customView != null -> webView?.webChromeClient?.onHideCustomView()
             editing -> editing = false
@@ -310,8 +354,8 @@ fun BrowserScreen(
     }
 
     // Periodically re-scan the page for players that load lazily.
-    LaunchedEffect(webView, ui.url) {
-        while (true) {
+    LaunchedEffect(webView, ui.url, active) {
+        while (active) {
             delay(2500)
             if (silent) webView?.evaluateJavascript(SILENT_JS, null)
             webView?.evaluateJavascript(SNIFF_JS, null)
@@ -319,13 +363,13 @@ fun BrowserScreen(
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xs), verticalAlignment = Alignment.CenterVertically) {
                 QtIconButton(QtIcons.Close, "Close", onClose)
                 if (editing) {
                     TextField(
                         address, { address = it }, Modifier.weight(1f).focusRequester(addressFocus), singleLine = true,
-                        shape = RoundedCornerShape(50),
+                        shape = MaterialTheme.shapes.medium,
                         colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = {
@@ -336,14 +380,15 @@ fun BrowserScreen(
                     )
                 } else {
                     Row(
-                        Modifier.weight(1f).padding(vertical = 8.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .pressable(scaleDown = 0.98f, onClick = { address = androidx.compose.ui.text.input.TextFieldValue(ui.url, androidx.compose.ui.text.TextRange(0, ui.url.length)); editing = true }).padding(horizontal = 14.dp, vertical = 7.dp),
+                        Modifier.weight(1f).padding(vertical = MaterialTheme.spacing.sm).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable { address = androidx.compose.ui.text.input.TextFieldValue(ui.url, androidx.compose.ui.text.TextRange(0, ui.url.length)); editing = true }
+                            .heightIn(min = MaterialTheme.spacing.xxxxxl).padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(if (ui.url.startsWith("https")) QtIcons.Lock else QtIcons.Public, null, Modifier.size(15.dp),
+                        Icon(if (ui.url.startsWith("https")) QtIcons.Lock else QtIcons.Public, null, Modifier.size(MaterialTheme.spacing.xl),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Column(Modifier.padding(start = 8.dp)) {
-                            Text(ui.title.ifBlank { Urls.host(ui.url).orEmpty() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Column(Modifier.padding(start = MaterialTheme.spacing.sm)) {
+                            Text(ui.title.ifBlank { if (ui.url == "about:blank") "New tab" else Urls.host(ui.url).orEmpty() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelLarge)
                             Text(Urls.host(ui.url).orEmpty(), maxLines = 1, style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -354,6 +399,8 @@ fun BrowserScreen(
                 Box {
                     QtIconButton(QtIcons.MoreVert, "More", { menu = true })
                     DropdownMenu(menu, { menu = false }, tonalElevation = QtDepth.Elevation, shadowElevation = QtDepth.Elevation) {
+                        DropdownMenuItem(text = { Text("New tab") }, leadingIcon = { Icon(QtIcons.Add, null) },
+                            onClick = { menu = false; onNewTab("about:blank") })
                         DropdownMenuItem(
                             text = {
                                 Column {
@@ -396,7 +443,11 @@ fun BrowserScreen(
                                 }
                             },
                         )
-                        DropdownMenuItem(text = { Text(if (saved) "Saved" else "Save page") }, leadingIcon = {
+                        libraryError?.let { error ->
+                            DropdownMenuItem(text = { Text("$error. Retry") }, leadingIcon = { Icon(QtIcons.Refresh, null) },
+                                onClick = { menu = false; vm.reloadLibrary() })
+                        }
+                        DropdownMenuItem(enabled = BrowserLibraryStore.isWebPage(ui.url), text = { Text(if (saved) "Remove bookmark" else "Bookmark page") }, leadingIcon = {
                             Icon(if (saved) QtIcons.Bookmark else QtIcons.BookmarkBorder, null)
                         }, onClick = { vm.toggleBookmark(); menu = false })
                         if (onBulk != null) DropdownMenuItem(text = { Text("Download all on this page") }, leadingIcon = { Icon(QtIcons.Checklist, null) }, onClick = {
@@ -411,7 +462,7 @@ fun BrowserScreen(
                                 else onBulk(ui.title.substringBefore(" | ").substringBefore(" - ").trim().take(60), links)
                             }
                         })
-                        DropdownMenuItem(text = { Text("Saved pages") }, leadingIcon = { Icon(QtIcons.Collections, null) },
+                        DropdownMenuItem(text = { Text("Bookmarks") }, leadingIcon = { Icon(QtIcons.Collections, null) },
                             onClick = { menu = false; onOpenBookmarks() })
                         DropdownMenuItem(text = { Text("History") }, leadingIcon = { Icon(QtIcons.History, null) },
                             onClick = { menu = false; onOpenHistory() })
@@ -429,6 +480,15 @@ fun BrowserScreen(
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ui.url))) }
                 })
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { webView?.goBack() }, enabled = ui.canGoBack) { Icon(QtIcons.ArrowBack, "Go back") }
+                IconButton(onClick = { webView?.goForward() }, enabled = ui.canGoForward) {
+                    Icon(QtIcons.ArrowBack, "Go forward", Modifier.rotate(180f))
+                }
+                IconButton(onClick = { vm.toggleBookmark() }, enabled = BrowserLibraryStore.isWebPage(ui.url)) {
+                    Icon(if (saved) QtIcons.Bookmark else QtIcons.BookmarkBorder, if (saved) "Remove bookmark" else "Bookmark current page")
+                }
+            }
             if (ui.progress in 1..99) LinearProgressIndicator(progress = { ui.progress / 100f }, modifier = Modifier.fillMaxWidth())
             AndroidView(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -436,7 +496,7 @@ fun BrowserScreen(
                     object : WebView(ctx) {
                         override fun onWindowVisibilityChanged(visibility: Int) {
                             // WebView otherwise suspends media when Android hides its window.
-                            super.onWindowVisibilityChanged(if (!silent && koinPlayer.prefs.backgroundPlay) View.VISIBLE else visibility)
+                            super.onWindowVisibilityChanged(if (isActive && !silent && koinPlayer.prefs.backgroundPlay) View.VISIBLE else visibility)
                         }
                     }.apply {
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -454,7 +514,7 @@ fun BrowserScreen(
                         // QuickTube never sees passwords.
                         if (!silent) addJavascriptInterface(object {
                             @JavascriptInterface
-                            fun enabled(): Boolean = koinPlayer.prefs.backgroundPlay
+                            fun enabled(): Boolean = isActive && koinPlayer.prefs.backgroundPlay
                         }, "QtPlayback")
                         // Run the detector and playback policy in every frame from the very start.
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -510,14 +570,17 @@ fun BrowserScreen(
                                     if (fallback != null) view.loadUrl(fallback)
                                     return true
                                 }
+                                if (!isActive) return true
                                 runCatching { view.context.startActivity(intent) }.onFailure { if (fallback != null) view.loadUrl(fallback) }
                                 return true
                             }
 
-                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = vm.onPageStarted(url)
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = run { vm.onPageStarted(url); updateNavigation(view) }
 
                             override fun onPageFinished(view: WebView, url: String) {
+                                if (view.url != url) return
                                 vm.onPageFinished(url, view.title)
+                                updateNavigation(view)
                                 // The WebView writes cookies to disk only every ~30 s: a sign-in followed by closing the app
                                 // (swiped away, killed in the background) would be lost. Save them as soon as a page is in.
                                 CookieManager.getInstance().flush()
@@ -530,13 +593,16 @@ fun BrowserScreen(
                             }
 
                             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                                vm.onUrlChanged(url, view.title)
+                                vm.onUrlChanged(url, view.title, record = view.progress == 100)
+                                updateNavigation(view)
                                 view.postDelayed({ if (view.url == url) grabHtml(view, vm) }, 1500)
                                 // Same as the original app: tapping a YouTube video opens the native video page.
                                 if (YT_WATCH.containsMatchIn(url) && !url.contains("/shorts/")) {
                                     view.post {
-                                        openVideo(url)
-                                        if (view.canGoBack()) view.goBack()
+                                        if (isActive) {
+                                            openVideo(url)
+                                            if (view.canGoBack()) view.goBack()
+                                        }
                                     }
                                 }
                             }
@@ -553,18 +619,27 @@ fun BrowserScreen(
                             }
                         }
                         webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView, newProgress: Int) = vm.onProgress(newProgress, view.canGoBack())
+                            override fun onProgressChanged(view: WebView, newProgress: Int) = vm.onProgress(newProgress, view.canGoBack(), view.canGoForward())
+
+                            override fun onReceivedTitle(view: WebView, title: String?) {
+                                vm.onTitleChanged(title)
+                                updateNavigation(view)
+                            }
 
                             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
-                                // target=_blank links the user tapped open here; a window a tapped button opens is
+                                // target=_blank links the user tapped open a tab; a window a tapped button opens is
                                 // kept only while it is a sign-in page (SignInWindows); other script pop-ups are dropped.
                                 val hit = view.hitTestResult
                                 val link = if (isUserGesture && (hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
                                         hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)) hit.extra else null
-                                if (link != null && link.startsWith("http") && !isSignInUrl(link)) { view.loadUrl(link); return false }
-                                return !silent && isUserGesture && signInWindows.open(resultMsg)
+                                if (link != null && link.startsWith("http") && !isSignInUrl(link)) {
+                                    if (!silent && isActive) view.post { newTab(link) } else view.loadUrl(link)
+                                    return false
+                                }
+                                return !silent && isActive && isUserGesture && signInWindows.open(resultMsg)
                             }
                             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                                if (!isActive) { callback.onCustomViewHidden(); return }
                                 val decor = ctx.findActivity()?.window?.decorView as? FrameLayout ?: return
                                 decor.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                                 customView = view
@@ -573,27 +648,33 @@ fun BrowserScreen(
                             }
                             override fun onHideCustomView() {
                                 val decor = ctx.findActivity()?.window?.decorView as? FrameLayout ?: return
-                                customView?.let { decor.removeView(it) }
-                                customView = null
-                                PipState.wanted.value = false
+                                if (customView != null) {
+                                    customView?.let { decor.removeView(it) }
+                                    customView = null
+                                    PipState.wanted.value = false
+                                }
                             }
                         }
                         // The invisible page behind the share sheet never offers files (an ad could trigger one).
                         if (!silent) setDownloadListener { url, ua, disposition, mime, _ ->
-                            vm.downloadFile(url, mime, URLUtil.guessFileName(url, disposition, mime))
+                            if (isActive) vm.downloadFile(url, mime, URLUtil.guessFileName(url, disposition, mime))
                         }
-                        if (silent && WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(this, true)
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(this, silent || !isActive)
                         val restored = restoreState(navigationState)
-                        if (restored == null) loadUrl(startUrl)
-                        else restored.currentItem?.let { vm.onUrlChanged(it.url, it.title) }
+                        if (restored == null) loadUrl(fallbackUrl)
+                        else restored.currentItem?.let {
+                            vm.restorePage(it.url, it.title)
+                            updateNavigation(this)
+                        }
                         webView = this
                     }
                 },
             )
             // Own bar under the page (never over it), so page elements and ad overlays can't steal the tap.
-            AnimatedVisibility(canDownload, enter = expandVertically(), exit = shrinkVertically()) {
+            AnimatedVisibility(canDownload, enter = expandVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing)),
+                exit = shrinkVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing))) {
                 Row(
-                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = MaterialTheme.spacing.lg, vertical = MaterialTheme.spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val d = ui.mainVideo?.duration?.takeIf { it > 0 && it.isFinite() } ?: ui.pageMedia?.durationSec
@@ -617,25 +698,37 @@ fun BrowserScreen(
 
     // The repository loads saved lists first and persists update attempts to enforce the daily limit.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) { vm.refreshAdBlock() }
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { webView?.onResume() }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { if (active) webView?.onResume() }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
         // onPause alone does not pause HTML media. Do not pause global timers: other WebViews may be playing.
-        if (!silent && !koinPlayer.prefs.backgroundPlay) {
+        if (!active || !silent && !koinPlayer.prefs.backgroundPlay) {
             webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
             webView?.onPause()
         }
     }
     // Leaving the browser or the app keeps the sessions too.
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { CookieManager.getInstance().flush() }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        CookieManager.getInstance().flush()
+        webView?.saveState(navigationState)
+        saveNavigation(Bundle(navigationState))
+    }
     DisposableEffect(Unit) {
         onDispose {
             signInWindows.close()
+            webView?.webChromeClient?.onHideCustomView()
             CookieManager.getInstance().flush()
             fetcher.webView = null
             vm.pageFetch = null
             vm.apiFetch = null
             vm.openPage = null
-            webView?.run { saveState(navigationState); stopLoading(); destroy() }
+            vm.active = false
+            webView?.run {
+                saveState(navigationState)
+                saveNavigation(Bundle(navigationState))
+                stopLoading()
+                (parent as? ViewGroup)?.removeView(this)
+                destroy()
+            }
         }
     }
 }
