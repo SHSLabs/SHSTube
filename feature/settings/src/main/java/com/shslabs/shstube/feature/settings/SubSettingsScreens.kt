@@ -73,6 +73,8 @@ fun DownloadSettingsScreen(onBack: () -> Unit) {
             SettingsGroup {
                 NavRow(QtIcons.Downloading, "Max download tasks", "Wi-Fi: ${s.maxTasksWifi} tasks · Mobile data: ${s.maxTasksMobile} tasks") { dialog = "tasks" }
                 RowDivider()
+                NavRow(QtIcons.Downloading, "Parts per download", "Up to ${s.downloadParts} parallel parts · Fewer for small files") { dialog = "parts" }
+                RowDivider()
                 NavRow(QtIcons.Speed, "Download speed limit", speedLabel(s.speedLimitKbps)) { dialog = "speed" }
                 RowDivider()
                 SwitchRow("Download via mobile data", "Media will be downloaded using cellular data", s.allowMobileData, QtIcons.SignalCellular) { v ->
@@ -120,6 +122,29 @@ fun DownloadSettingsScreen(onBack: () -> Unit) {
                 dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
             )
         }
+        "parts" -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            modifier = Modifier.border(QtDepth.Border, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.extraLarge),
+            shape = MaterialTheme.shapes.extraLarge,
+            tonalElevation = QtDepth.Elevation,
+            title = { Text("Parts per download") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Applied to new downloads. Small files use fewer parts; servers without range support use one stream.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(bottom = MaterialTheme.spacing.sm),
+                    )
+                    listOf(1, 2, 4, 6, 8).forEach { count ->
+                        RadioRow(if (count == 1) "1 part (single stream)" else "Up to $count parts", s.downloadParts == count) {
+                            vm.update { it.copy(downloadParts = count) }
+                            dialog = null
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } },
+        )
         "speed" -> {
             var idx by remember { mutableFloatStateOf(speedSteps.indexOf(s.speedLimitKbps).coerceAtLeast(0).toFloat()) }
             AlertDialog(

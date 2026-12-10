@@ -23,6 +23,10 @@ import com.shslabs.shstube.core.model.DownloadRequest
 import com.shslabs.shstube.core.model.DownloadStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +40,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,11 +60,8 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -221,8 +223,10 @@ internal class DownloadEngine(
     override fun pause(id: Long) {
         scope.launch {
             if (torrentRouting.pause(id)) return@launch
-            jobs.remove(id)?.cancel()
-            dao.updateStatus(id, DownloadStatus.PAUSED)
+            scheduleLock.withLock {
+                jobs[id]?.cancelAndJoin()
+                dao.updateStatus(id, DownloadStatus.PAUSED)
+            }
             reschedule()
         }
     }
@@ -230,7 +234,9 @@ internal class DownloadEngine(
     override fun resume(id: Long) {
         scope.launch {
             if (torrentRouting.resume(id)) return@launch
-            dao.updateStatus(id, DownloadStatus.QUEUED)
+            scheduleLock.withLock {
+                dao.updateStatus(id, DownloadStatus.QUEUED)
+            }
             reschedule()
         }
     }
@@ -239,10 +245,12 @@ internal class DownloadEngine(
         scope.launch {
             torrents.start()
             torrents.pauseAll()
-            dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK))
-                .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
-                jobs.remove(it.id)?.cancel()
-                dao.updateStatus(it.id, DownloadStatus.PAUSED)
+            scheduleLock.withLock {
+                dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.MERGING, DownloadStatus.WAITING_NETWORK))
+                    .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
+                    jobs[it.id]?.cancelAndJoin()
+                    dao.updateStatus(it.id, DownloadStatus.PAUSED)
+                }
             }
             reschedule()
         }
@@ -250,8 +258,10 @@ internal class DownloadEngine(
 
     override fun resumeAll() {
         scope.launch {
-            dao.byStatus(listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED)).forEach {
-                if (!torrentRouting.resume(it.id)) dao.updateStatus(it.id, DownloadStatus.QUEUED)
+            scheduleLock.withLock {
+                dao.byStatus(listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED)).forEach {
+                    if (!torrentRouting.resume(it.id)) dao.updateStatus(it.id, DownloadStatus.QUEUED)
+                }
             }
             reschedule()
         }
@@ -260,13 +270,15 @@ internal class DownloadEngine(
     override suspend fun remove(ids: List<Long>) {
         ids.forEach { id ->
             if (torrentRouting.remove(id)) return@forEach
-            jobs.remove(id)?.cancel()
-            val e = dao.get(id) ?: return@forEach
-            if (e.status != DownloadStatus.COMPLETED) {
-                deleteParts(e)
-                dao.delete(listOf(id))
-            } else {
-                dao.update(e.copy(deletedAt = System.currentTimeMillis()))
+            scheduleLock.withLock {
+                jobs[id]?.cancelAndJoin()
+                val e = dao.get(id) ?: return@withLock
+                if (e.status != DownloadStatus.COMPLETED) {
+                    deleteParts(e)
+                    dao.delete(listOf(id))
+                } else {
+                    dao.update(e.copy(deletedAt = System.currentTimeMillis()))
+                }
             }
         }
         reschedule()
@@ -298,7 +310,9 @@ internal class DownloadEngine(
                         if (jobs.containsKey(task.id)) continue
                         slots--
                         dao.updateStatus(task.id, DownloadStatus.RUNNING)
-                        jobs[task.id] = scope.launch { runTask(task.id) }
+                        val job = scope.launch(start = CoroutineStart.LAZY) { runTask(task.id) }
+                        jobs[task.id] = job
+                        job.start()
                     }
                 }
                 val due = queued.filter { !DownloadLater.waiting(it.startAfter, it.wifiOnly, net == NetworkType.WIFI) }
@@ -409,7 +423,7 @@ internal class DownloadEngine(
                 ))
             }
         } finally {
-            jobs.remove(id)
+            currentCoroutineContext()[Job]?.let { jobs.remove(id, it) }
             _speeds.update { it - id }
             reschedule()
         }
@@ -487,16 +501,20 @@ internal class DownloadEngine(
         val refreshLock = Mutex()
         val ticker = launch { while (isActive) { delay(500); publish(id, progress) } }
         try {
-            listOfNotNull(
-                async { fetchWithRefresh(id, isAudio = false, videoPart, progress, refreshLock) },
-                start.audioUrl?.let { async { fetchWithRefresh(id, isAudio = true, audioPart, progress, refreshLock) } },
-            ).awaitAll()
-            // A refresh can turn a single file into separate video + audio.
-            if (start.audioUrl == null && dao.get(id)?.audioUrl != null) fetchWithRefresh(id, isAudio = true, audioPart, progress, refreshLock)
+            coroutineScope {
+                listOfNotNull(
+                    async { fetchWithRefresh(id, isAudio = false, videoPart, progress, refreshLock) },
+                    start.audioUrl?.let { async { fetchWithRefresh(id, isAudio = true, audioPart, progress, refreshLock) } },
+                ).awaitAll()
+                // A refresh can turn a single file into separate video + audio.
+                if (start.audioUrl == null && dao.get(id)?.audioUrl != null) fetchWithRefresh(id, isAudio = true, audioPart, progress, refreshLock)
+            }
         } finally {
-            ticker.cancel()
+            withContext(NonCancellable) {
+                ticker.cancelAndJoin()
+                publish(id, progress)
+            }
         }
-        publish(id, progress)
         dao.get(id) ?: throw CancellationException("Removed")
     }
 
@@ -513,13 +531,13 @@ internal class DownloadEngine(
      */
     private fun partBase(e: DownloadEntity): String {
         val legacy = e.filePath
-        if (File("$legacy.part").exists() || File("$legacy.audio.part").exists()) return legacy
+        if (listOf("$legacy.part", "$legacy.audio.part").any { File(it).exists() || MultipartState.directory(File(it)).exists() }) return legacy
         val private = File(partsDir(), "task-${e.id}").path
-        if (File("$private.part").exists() || File("$private.audio.part").exists()) return private
+        if (listOf("$private.part", "$private.audio.part").any { File(it).exists() || MultipartState.directory(File(it)).exists() }) return private
         val needsProcessing = e.audioUrl != null || e.protocol == StreamProtocol.HLS || e.extractAudio
         if (!needsProcessing) return legacy
-        // Room for the parts plus the merged copy.
-        val need = (e.totalBytes.coerceAtLeast(0) + e.audioTotalBytes.coerceAtLeast(0)) * 2 + 64L * 1024 * 1024
+        // Numbered parts, assembled streams, and the media muxer's output can coexist.
+        val need = (e.totalBytes.coerceAtLeast(0) + e.audioTotalBytes.coerceAtLeast(0)) * 3 + 64L * 1024 * 1024
         return if (partsDir().usableSpace > need) private else legacy
     }
 
@@ -786,26 +804,46 @@ internal class DownloadEngine(
         return updated
     }
 
-    private data class Probe(val total: Long, val ranges: Boolean)
+    private data class Probe(val total: Long, val ranges: Boolean, val validator: String? = null)
+    private class RangeNotSupportedException : IOException("The server no longer supports the requested byte range")
 
-    /** Exact size and whether the server takes byte ranges, from a one-byte request. */
-    private fun probe(url: String, headers: Map<String, String>): Probe = try {
-        http.newCall(request(url, headers, "bytes=0-0")).execute().use { r ->
-            when {
-                r.code == 416 -> Probe(-1, false)
-                !r.isSuccessful -> throw HttpStatusException(r.code)
-                r.code == 206 -> {
-                    val range = ResponseRange.parse(r.header("Content-Range"))
-                        ?: throw IOException("Invalid byte range response")
-                    if (range.first != 0L || range.last != 0L) throw IOException("Unexpected byte range response")
-                    Probe(range.total, true)
-                }
-                else -> Probe(r.body.contentLength(), false)
-            }
+    /** Cancel blocking socket reads when the task is paused, removed, or another part fails. */
+    private suspend fun <T> execute(request: Request, block: suspend (okhttp3.Response) -> T): T = coroutineScope {
+        val call = http.newCall(request)
+        val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
         }
-    } catch (e: java.net.ProtocolException) {
-        // A server that mishandles the one-byte range: download it front to back instead.
-        Probe(-1, false)
+        try {
+            call.execute().use { block(it) }
+        } catch (ex: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw ex
+        } finally {
+            cancellation.cancel()
+        }
+    }
+
+    /** Exact size and range support from a one-byte request, not just an Accept-Ranges advertisement. */
+    private suspend fun probe(url: String, headers: Map<String, String>): Probe = transfers.withPermit {
+        try {
+            execute(request(url, headers, "bytes=0-0")) { r ->
+                val validator = r.header("ETag")?.takeUnless { it.startsWith("W/", ignoreCase = true) }
+                    ?: r.header("Last-Modified")
+                when {
+                    r.code == 416 || r.code == 400 || r.code == 405 || r.code == 501 -> Probe(-1, false)
+                    !r.isSuccessful -> throw HttpStatusException(r.code)
+                    r.code == 206 -> {
+                        val range = ResponseRange.parse(r.header("Content-Range"))
+                        if (range == null || range.first != 0L || range.last != 0L) Probe(-1, false)
+                        else Probe(range.total, true, validator)
+                    }
+                    else -> Probe(r.body.contentLength(), false, validator)
+                }
+            }
+        } catch (e: java.net.ProtocolException) {
+            currentCoroutineContext().ensureActive()
+            Probe(-1, false)
+        }
     }
 
     private fun request(url: String, headers: Map<String, String>, range: String?): Request = Request.Builder().url(url)
@@ -817,88 +855,107 @@ internal class DownloadEngine(
         }
         .build()
 
-    /**
-     * Downloads a plain HTTP stream into [part]. With a known size and range support it is split into
-     * [SegmentPlan.CHUNK] pieces fetched over several connections and written in place; completed pieces
-     * are remembered so a pause or a crash resumes without losing them.
-     */
-    private suspend fun fetch(url: String, isAudio: Boolean, part: File, headers: Map<String, String>, p: TaskProgress) {
+    /** Download within the existing task/transfer pool, then hand the ordered stream to finish(). */
+    private suspend fun fetch(url: String, isAudio: Boolean, part: File, headers: Map<String, String>, p: TaskProgress) = withContext(netDispatcher) {
         val probe = probe(url, headers)
         val counter = p.counter(isAudio)
-        if (probe.total <= 0 || !probe.ranges) {
-            // A preallocated ranged file is not a valid sequential prefix.
-            if (ChunkState.stateFile(part).exists() || File(part.path + ".chunks.tmp").exists()) {
-                RandomAccessFile(part, "rw").use { it.setLength(0) }
-                ChunkState.stateFile(part).delete()
-                File(part.path + ".chunks.tmp").delete()
-            }
-            fetchSequential(url, part, headers, probe, counter, p.totalOf(isAudio), p.meter)
-            return
+        val configured = settings.current().downloadParts
+        val hasParts = MultipartState.directory(part).exists()
+        val hasChunks = ChunkState.stateFile(part).exists() || File(part.path + ".chunks.tmp").exists()
+        // Finish an existing layout even when the setting was reduced to one while paused.
+        if (probe.total <= 0 || !probe.ranges || (!hasParts && !hasChunks && SegmentPlan.connectionsFor(probe.total, configured) == 1)) {
+            if (hasParts || hasChunks) discardRangedParts(part)
+            transfers.withPermit { fetchSequential(url, part, headers, probe, counter, p.totalOf(isAudio), p.meter) }
+            return@withContext
         }
-        val total = probe.total
-        p.totalOf(isAudio).set(total)
-        val state = ChunkState.load(part, total)
-        counter.set(state.doneBytes())
-        val queue = ConcurrentLinkedQueue(state.pending())
-        if (queue.isEmpty() && part.length() == total) return
-        RandomAccessFile(part, "rw").use { raf ->
-            if (raf.length() != total) raf.setLength(total)
-            val channel = raf.channel
+        p.totalOf(isAudio).set(probe.total)
+        val state = MultipartState.load(part, probe.total, configured, probe.validator)
+        counter.set(state.downloadedBytes())
+        try {
             coroutineScope {
-                repeat(minOf(SegmentPlan.connectionsFor(total), queue.size)) {
-                    launch(netDispatcher) {
-                        while (true) {
-                            val i = queue.poll() ?: break
-                            transfers.withPermit { fetchChunk(url, headers, SegmentPlan.range(i, total), total, channel, counter, p.meter) }
-                            channel.force(false)
-                            state.markDone(i)
-                        }
+                state.pending().map { i ->
+                    launch {
+                        transfers.withPermit { fetchChunk(url, headers, state, i, probe.validator, counter, p.meter) }
                     }
-                }
+                }.joinAll()
             }
+        } catch (ex: RangeNotSupportedException) {
+            // All sibling writers have stopped before discarding their non-contiguous bytes.
+            currentCoroutineContext().ensureActive()
+            discardRangedParts(part)
+            counter.set(0)
+            transfers.withPermit { fetchSequential(url, part, headers, Probe(-1, false), counter, p.totalOf(isAudio), p.meter) }
+            return@withContext
+        }
+        // Serialize disk-heavy merging using the engine's existing merge lock. Source parts survive
+        // cancellation or process death, so a partial merge is safely overwritten on the next run.
+        mergeLock.withLock { state.mergeInto(part) }
+    }
+
+    private fun discardRangedParts(part: File) {
+        RandomAccessFile(part, "rw").use { it.setLength(0) }
+        val directory = MultipartState.directory(part)
+        if (directory.exists() && !directory.deleteRecursively()) throw IOException("Could not discard download parts")
+        for (file in listOf(ChunkState.stateFile(part), File(part.path + ".chunks.tmp"))) {
+            if (file.exists() && !file.delete()) throw IOException("Could not discard download state")
         }
     }
 
-    /** One byte range, resumed inside the range on a dropped connection and retried with backoff. */
-    private suspend fun fetchChunk(url: String, headers: Map<String, String>, range: LongRange, total: Long, channel: FileChannel, counter: AtomicLong, meter: SpeedMeter) {
-        var pos = range.first
+    /** A numbered part's length, rather than an in-memory offset, survives pause and process death. */
+    private suspend fun fetchChunk(url: String, headers: Map<String, String>, state: MultipartState, i: Int, validator: String?, counter: AtomicLong, meter: SpeedMeter) {
+        val range = state.range(i)
+        val progress = state.progress[i]
         var attempt = 0
         val buf = ByteArray(128 * 1024)
-        while (pos <= range.last) {
-            currentCoroutineContext().ensureActive()
+        RandomAccessFile(state.file(i), "rw").use { output ->
             try {
-                http.newCall(request(url, headers, "bytes=$pos-${range.last}")).execute().use { resp ->
-                    if (!resp.isSuccessful) throw HttpStatusException(resp.code)
-                    if (resp.code != 206) throw IOException("The server ignored the byte range")
-                    val received = ResponseRange.parse(resp.header("Content-Range"))
-                    if (received != ResponseRange(pos, range.last, total)) throw IOException("Unexpected byte range response")
-                    val input = resp.body.byteStream()
-                    while (pos <= range.last) {
+                while (progress.get() < state.size(i)) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        val pos = range.first + progress.get()
+                        val req = request(url, headers, "bytes=$pos-${range.last}").newBuilder()
+                            .apply { validator?.let { header("If-Range", it) } }.build()
+                        execute(req) { resp ->
+                            if (resp.code == 200 || resp.code == 416 || resp.code == 400 || resp.code == 405 || resp.code == 501) throw RangeNotSupportedException()
+                            if (!resp.isSuccessful) throw HttpStatusException(resp.code)
+                            val receivedValidator = resp.header("ETag")?.takeUnless { it.startsWith("W/", ignoreCase = true) }
+                                ?: resp.header("Last-Modified")
+                            if (validator != null && receivedValidator != null && receivedValidator != validator) throw RangeNotSupportedException()
+                            val received = ResponseRange.parse(resp.header("Content-Range"))
+                            if (resp.code != 206 || received != ResponseRange(pos, range.last, state.total)) throw RangeNotSupportedException()
+                            val expected = range.last - pos + 1
+                            if (resp.body.contentLength() >= 0 && resp.body.contentLength() != expected) throw RangeNotSupportedException()
+                            output.seek(progress.get())
+                            val input = resp.body.byteStream()
+                            while (progress.get() < state.size(i)) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf, 0, minOf(buf.size.toLong(), state.size(i) - progress.get()).toInt())
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                progress.addAndGet(n.toLong())
+                                counter.addAndGet(n.toLong())
+                                meter.add(n)
+                                limiter.consume(n)
+                                attempt = 0
+                            }
+                        }
+                        if (progress.get() < state.size(i)) throw IOException("Connection closed early")
+                    } catch (ex: IOException) {
                         currentCoroutineContext().ensureActive()
-                        val n = input.read(buf, 0, minOf(buf.size.toLong(), range.last - pos + 1).toInt())
-                        if (n < 0) break
-                        val bb = ByteBuffer.wrap(buf, 0, n)
-                        var at = pos
-                        while (bb.hasRemaining()) at += channel.write(bb, at)
-                        pos += n
-                        counter.addAndGet(n.toLong())
-                        meter.add(n)
-                        limiter.consume(n)
-                        attempt = 0
+                        val fatal = ex is RangeNotSupportedException || ex is HttpStatusException && ex.code in 400..499 && ex.code != 408 && ex.code != 429
+                        if (fatal || ++attempt > 5) throw ex
+                        delay(600L * attempt)
                     }
                 }
-                if (pos <= range.last) throw IOException("Connection closed early")
-            } catch (ex: IOException) {
-                val fatal = ex is HttpStatusException && ex.code in 400..499 && ex.code != 408 && ex.code != 429
-                if (fatal || ++attempt > 5) throw ex
-                delay(600L * attempt)
+            } finally {
+                output.fd.sync()
             }
         }
     }
 
-    /** Front-to-back download for servers without range support or without a known size. */
+    /** Front-to-back download for small files or servers without usable ranges. */
     private suspend fun fetchSequential(url: String, part: File, headers: Map<String, String>, probe: Probe, counter: AtomicLong, totalRef: AtomicLong, meter: SpeedMeter) {
-        var done = if (probe.ranges && part.exists()) part.length() else 0L
+        var done = if (probe.ranges && part.exists() && (probe.total <= 0 || part.length() <= probe.total)) part.length() else 0L
         var total = probe.total
         counter.set(done)
         totalRef.set(total)
@@ -906,36 +963,46 @@ internal class DownloadEngine(
         RandomAccessFile(part, "rw").use { raf ->
             raf.setLength(done)
             raf.seek(done)
-            http.newCall(request(url, headers, if (done > 0) "bytes=$done-" else null)).execute().use { resp ->
-                if (!resp.isSuccessful) throw HttpStatusException(resp.code)
-                if (resp.code == 206) {
-                    val range = ResponseRange.parse(resp.header("Content-Range"))
-                        ?: throw IOException("Invalid byte range response")
-                    if (range.first != done || range.last != range.total - 1) throw IOException("Unexpected byte range response")
-                    total = range.total
-                    totalRef.set(total)
+            try {
+                val req = request(url, headers, if (done > 0) "bytes=$done-" else null).newBuilder()
+                    .apply { if (done > 0) probe.validator?.let { header("If-Range", it) } }.build()
+                execute(req) { resp ->
+                    if (!resp.isSuccessful) throw HttpStatusException(resp.code)
+                    if (resp.code == 206) {
+                        val range = ResponseRange.parse(resp.header("Content-Range"))
+                            ?: throw IOException("Invalid byte range response")
+                        if (range.first != done || range.last != range.total - 1) throw IOException("Unexpected byte range response")
+                        total = range.total
+                        totalRef.set(total)
+                    }
+                    if (resp.code == 200) {
+                        if (done > 0) {
+                            // Server ignored Range or the representation changed: restart from scratch.
+                            raf.setLength(0); raf.seek(0); done = 0; counter.set(0)
+                        }
+                        total = resp.body.contentLength()
+                        totalRef.set(total)
+                    }
+                    val input = resp.body.byteStream()
+                    val buf = ByteArray(128 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (total >= 0 && n.toLong() > total - done) throw IOException("Unexpected download size")
+                        raf.write(buf, 0, n)
+                        done += n
+                        counter.addAndGet(n.toLong())
+                        meter.add(n)
+                        limiter.consume(n)
+                    }
                 }
-                if (resp.code == 200 && done > 0) {
-                    // Server ignored Range: restart from scratch.
-                    raf.setLength(0); raf.seek(0); done = 0; counter.set(0)
-                }
-                resp.body.contentLength().takeIf { it > 0 }?.let { total = done + it; totalRef.set(total) }
-                val input = resp.body.byteStream()
-                val buf = ByteArray(128 * 1024)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    raf.write(buf, 0, n)
-                    done += n
-                    counter.addAndGet(n.toLong())
-                    meter.add(n)
-                    limiter.consume(n)
-                }
+            } finally {
+                raf.fd.sync()
             }
         }
-        if (total > 0 && done < total) throw IOException("Connection closed early")
-        totalRef.set(maxOf(total, done))
+        if (total >= 0 && done != total) throw IOException("Connection closed early")
+        totalRef.set(done)
     }
 
     /**

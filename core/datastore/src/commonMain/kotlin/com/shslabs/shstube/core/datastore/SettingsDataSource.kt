@@ -30,6 +30,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         val dir = stringPreferencesKey("download_dir")
         val wifiTasks = intPreferencesKey("max_wifi")
         val mobileTasks = intPreferencesKey("max_mobile")
+        val downloadParts = intPreferencesKey("download_parts")
         val speed = intPreferencesKey("speed_limit")
         val mobileData = booleanPreferencesKey("mobile_data")
         val nProgress = booleanPreferencesKey("n_progress")
@@ -81,6 +82,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
             p[K.dir] = s.downloadDir
             p[K.wifiTasks] = s.maxTasksWifi
             p[K.mobileTasks] = s.maxTasksMobile
+            p[K.downloadParts] = s.downloadParts.coerceIn(1, 8)
             p[K.speed] = s.speedLimitKbps
             p[K.mobileData] = s.allowMobileData
             p[K.nProgress] = s.notifyProgress
@@ -136,6 +138,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         downloadDir = downloadDirectory(p[K.dir]),
         maxTasksWifi = p[K.wifiTasks] ?: 4,
         maxTasksMobile = p[K.mobileTasks] ?: 2,
+        downloadParts = (p[K.downloadParts] ?: 8).coerceIn(1, 8),
         speedLimitKbps = p[K.speed] ?: 0,
         allowMobileData = p[K.mobileData] ?: true,
         notifyProgress = p[K.nProgress] ?: true,

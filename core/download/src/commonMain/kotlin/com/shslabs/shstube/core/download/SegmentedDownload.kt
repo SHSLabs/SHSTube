@@ -1,5 +1,6 @@
 package com.shslabs.shstube.core.download
 
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -26,10 +27,19 @@ internal object SegmentPlan {
     }
 
     /** Parallel connections for a file of [total] bytes: more for big files, one for tiny ones. */
-    fun connectionsFor(total: Long): Int = when {
+    fun connectionsFor(total: Long, configured: Int = 8): Int = minOf(configured.coerceIn(1, 8), when {
         total < 2L * 1024 * 1024 -> 1
         total < 24L * 1024 * 1024 -> 4
         else -> 8
+    })
+
+    /** N contiguous, balanced ranges, independent of the legacy fixed-size chunk layout. */
+    fun partRange(i: Int, total: Long, count: Int): LongRange {
+        require(total > 0 && count in 1..8 && count.toLong() <= total && i in 0 until count)
+        val size = total / count
+        val extra = total % count
+        val start = i * size + minOf(i.toLong(), extra)
+        return start..(start + size - 1 + if (i.toLong() < extra) 1 else 0)
     }
 }
 
@@ -119,6 +129,122 @@ internal class ChunkState private constructor(
                 }
             }
             return ChunkState(f, total, chunk, bits).also { it.save() }
+        }
+    }
+}
+
+/**
+ * Android's resumable multipart layout, alongside the existing stream part. Each numbered file is a
+ * contiguous prefix of its range: its length is the resume offset, including an unfinished part.
+ * The manifest is installed before any network writes and retains the layout across setting changes.
+ */
+internal class MultipartState private constructor(
+    val directory: File,
+    val total: Long,
+    val count: Int,
+) {
+    val progress: List<AtomicLong> = List(count) { i -> AtomicLong(file(i).length()) }
+
+    fun range(i: Int) = SegmentPlan.partRange(i, total, count)
+    fun file(i: Int) = File(directory, "$i.part")
+    fun size(i: Int) = range(i).let { it.last - it.first + 1 }
+    fun downloadedBytes() = progress.sumOf { it.get() }
+    fun pending() = (0 until count).filter { progress[it].get() < size(it) }
+
+    /** Keep the source parts until task cleanup, so interruption during media processing is resumable. */
+    suspend fun mergeInto(part: File) {
+        val context = kotlinx.coroutines.currentCoroutineContext()
+        val buffer = ByteArray(128 * 1024)
+        FileOutputStream(part).use { out ->
+            for (i in 0 until count) {
+                context.ensureActive()
+                if (file(i).length() != size(i)) throw IOException("Incomplete download part $i")
+                file(i).inputStream().use { input ->
+                    while (true) {
+                        context.ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            out.fd.sync()
+        }
+        if (part.length() != total) throw IOException("Incorrect merged download size")
+    }
+
+    companion object {
+        fun directory(part: File) = File(part.path + ".parts")
+
+        fun load(part: File, total: Long, configured: Int, validator: String?): MultipartState {
+            require(total > 0)
+            val dir = directory(part)
+            val hadState = dir.exists()
+            val manifest = File(dir, "manifest")
+            val saved = runCatching {
+                require(manifest.length() in 1..8192)
+                val lines = manifest.readLines()
+                require(lines.size == 4 && lines[0] == "1" && lines[1].toLong() == total)
+                require(lines[3] == validator.orEmpty())
+                lines[2].toInt().also { require(it in 1..8 && it.toLong() <= total) }
+            }.getOrNull()
+            val count = saved ?: SegmentPlan.connectionsFor(total, configured)
+            if (saved == null && dir.exists() && !dir.deleteRecursively()) throw IOException("Could not reset download parts")
+            if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Could not create download parts")
+            if (saved == null) {
+                // Import old sequential prefixes or completed legacy chunks once. Never mistake a
+                // preallocated sparse file (or an interrupted merge) for fully downloaded bytes.
+                if (!hadState && part.exists() && part.length() <= total) importLegacy(part, dir, total, count)
+                val tmp = File(dir, "manifest.tmp")
+                FileOutputStream(tmp).use { out ->
+                    out.write("1\n$total\n$count\n${validator.orEmpty()}\n".toByteArray(Charsets.UTF_8))
+                    out.fd.sync()
+                }
+                if (!tmp.renameTo(manifest)) throw IOException("Could not persist download parts")
+            }
+            for (i in 0 until count) {
+                val file = File(dir, "$i.part")
+                val range = SegmentPlan.partRange(i, total, count)
+                // A corrupt/oversized part cannot be used as a valid prefix.
+                if (file.length() > range.last - range.first + 1) {
+                    java.io.RandomAccessFile(file, "rw").use { it.setLength(0) }
+                }
+            }
+            return MultipartState(dir, total, count)
+        }
+
+        private fun importLegacy(part: File, dir: File, total: Long, count: Int) {
+            val legacy = if (ChunkState.stateFile(part).exists() || File(part.path + ".chunks.tmp").exists()) {
+                ChunkState.load(part, total)
+            } else null
+            val buffer = ByteArray(128 * 1024)
+            java.io.RandomAccessFile(part, "r").use { input ->
+                for (i in 0 until count) {
+                    val range = SegmentPlan.partRange(i, total, count)
+                    var end = minOf(range.last + 1, input.length())
+                    if (legacy != null) {
+                        var pos = range.first
+                        while (pos < end) {
+                            val chunk = (pos / legacy.chunk).toInt()
+                            if (!legacy.isDone(chunk)) break
+                            pos = minOf(end, SegmentPlan.range(chunk, total, legacy.chunk).last + 1)
+                        }
+                        end = pos
+                    }
+                    if (end <= range.first) continue
+                    input.seek(range.first)
+                    FileOutputStream(File(dir, "$i.part")).use { out ->
+                        var remaining = end - range.first
+                        while (remaining > 0) {
+                            val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                            if (n < 0) throw IOException("Truncated legacy download")
+                            out.write(buffer, 0, n)
+                            remaining -= n
+                        }
+                        out.fd.sync()
+                    }
+                }
+            }
         }
     }
 }

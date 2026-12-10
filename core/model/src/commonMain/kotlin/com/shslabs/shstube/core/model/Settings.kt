@@ -22,6 +22,8 @@ data class AppSettings(
     val downloadDir: String = "",
     val maxTasksWifi: Int = 4,
     val maxTasksMobile: Int = 2,
+    /** Maximum parallel HTTP parts per stream (1 disables splitting); smaller files use fewer parts. */
+    val downloadParts: Int = 8,
     /** KB/s, 0 = unlimited. */
     val speedLimitKbps: Int = 0,
     val allowMobileData: Boolean = true,
