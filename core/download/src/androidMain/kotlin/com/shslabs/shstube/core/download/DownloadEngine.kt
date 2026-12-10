@@ -781,10 +781,13 @@ internal class DownloadEngine(
             when {
                 r.code == 416 -> Probe(-1, false)
                 !r.isSuccessful -> throw HttpStatusException(r.code)
-                else -> {
-                    val total = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
-                    if (r.code == 206 && total != null && total > 0) Probe(total, true) else Probe(r.body.contentLength(), false)
+                r.code == 206 -> {
+                    val range = ResponseRange.parse(r.header("Content-Range"))
+                        ?: throw IOException("Invalid byte range response")
+                    if (range.first != 0L || range.last != 0L) throw IOException("Unexpected byte range response")
+                    Probe(range.total, true)
                 }
+                else -> Probe(r.body.contentLength(), false)
             }
         }
     } catch (e: java.net.ProtocolException) {
@@ -795,8 +798,9 @@ internal class DownloadEngine(
     private fun request(url: String, headers: Map<String, String>, range: String?): Request = Request.Builder().url(url)
         .header("User-Agent", headers["User-Agent"] ?: UA)
         .apply {
+            headers.forEach { (k, v) -> if (!k.equals("User-Agent", true) && !k.equals("Range", true) && !k.equals("Accept-Encoding", true)) header(k, v) }
+            header("Accept-Encoding", "identity")
             range?.let { header("Range", it) }
-            headers.forEach { (k, v) -> if (!k.equals("User-Agent", true) && !k.equals("Range", true)) header(k, v) }
         }
         .build()
 
@@ -809,7 +813,12 @@ internal class DownloadEngine(
         val probe = probe(url, headers)
         val counter = p.counter(isAudio)
         if (probe.total <= 0 || !probe.ranges) {
-            ChunkState.stateFile(part).delete()
+            // A preallocated ranged file is not a valid sequential prefix.
+            if (ChunkState.stateFile(part).exists() || File(part.path + ".chunks.tmp").exists()) {
+                RandomAccessFile(part, "rw").use { it.setLength(0) }
+                ChunkState.stateFile(part).delete()
+                File(part.path + ".chunks.tmp").delete()
+            }
             fetchSequential(url, part, headers, probe, counter, p.totalOf(isAudio), p.meter)
             return
         }
@@ -827,7 +836,8 @@ internal class DownloadEngine(
                     launch(netDispatcher) {
                         while (true) {
                             val i = queue.poll() ?: break
-                            transfers.withPermit { fetchChunk(url, headers, SegmentPlan.range(i, total), channel, counter, p.meter) }
+                            transfers.withPermit { fetchChunk(url, headers, SegmentPlan.range(i, total), total, channel, counter, p.meter) }
+                            channel.force(false)
                             state.markDone(i)
                         }
                     }
@@ -837,7 +847,7 @@ internal class DownloadEngine(
     }
 
     /** One byte range, resumed inside the range on a dropped connection and retried with backoff. */
-    private suspend fun fetchChunk(url: String, headers: Map<String, String>, range: LongRange, channel: FileChannel, counter: AtomicLong, meter: SpeedMeter) {
+    private suspend fun fetchChunk(url: String, headers: Map<String, String>, range: LongRange, total: Long, channel: FileChannel, counter: AtomicLong, meter: SpeedMeter) {
         var pos = range.first
         var attempt = 0
         val buf = ByteArray(128 * 1024)
@@ -847,6 +857,8 @@ internal class DownloadEngine(
                 http.newCall(request(url, headers, "bytes=$pos-${range.last}")).execute().use { resp ->
                     if (!resp.isSuccessful) throw HttpStatusException(resp.code)
                     if (resp.code != 206) throw IOException("The server ignored the byte range")
+                    val received = ResponseRange.parse(resp.header("Content-Range"))
+                    if (received != ResponseRange(pos, range.last, total)) throw IOException("Unexpected byte range response")
                     val input = resp.body.byteStream()
                     while (pos <= range.last) {
                         currentCoroutineContext().ensureActive()
@@ -876,14 +888,20 @@ internal class DownloadEngine(
         var done = if (probe.ranges && part.exists()) part.length() else 0L
         var total = probe.total
         counter.set(done)
-        if (total > 0) totalRef.set(total)
-        if (total > 0 && done >= total) return
+        totalRef.set(total)
+        if (total > 0 && done == total) return
         RandomAccessFile(part, "rw").use { raf ->
             raf.setLength(done)
             raf.seek(done)
             http.newCall(request(url, headers, if (done > 0) "bytes=$done-" else null)).execute().use { resp ->
-                if (resp.code == 416) return
                 if (!resp.isSuccessful) throw HttpStatusException(resp.code)
+                if (resp.code == 206) {
+                    val range = ResponseRange.parse(resp.header("Content-Range"))
+                        ?: throw IOException("Invalid byte range response")
+                    if (range.first != done || range.last != range.total - 1) throw IOException("Unexpected byte range response")
+                    total = range.total
+                    totalRef.set(total)
+                }
                 if (resp.code == 200 && done > 0) {
                     // Server ignored Range: restart from scratch.
                     raf.setLength(0); raf.seek(0); done = 0; counter.set(0)

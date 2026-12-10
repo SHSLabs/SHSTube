@@ -296,7 +296,7 @@ internal class DesktopDownloadEngine(
                         dao.update(fresh)
                     }
                 }
-                part.delete(); ChunkState.stateFile(part).delete()
+                part.delete(); ChunkState.stateFile(part).delete(); File(part.path + ".chunks.tmp").delete()
             }
         }
     }
@@ -320,7 +320,7 @@ internal class DesktopDownloadEngine(
     /** Downloads [url] into [part]: in ranges when the server allows it (resumable, parallel), else front to back. */
     private suspend fun fetch(url: String, headers: Map<String, String>, part: File, counter: AtomicLong, onTotal: (Long) -> Unit) {
         val (total, ranges) = probe(url, headers)
-        if (total > 0) onTotal(total)
+        onTotal(total)
         if (total > 0 && ranges) {
             val state = ChunkState.load(part, total)
             withContext(Dispatchers.IO) { RandomAccessFile(part, "rw").use { if (it.length() != total) it.setLength(total) } }
@@ -331,60 +331,79 @@ internal class DesktopDownloadEngine(
                     launch(Dispatchers.IO) {
                         while (true) {
                             val i = queue.poll() ?: break
-                            fetchRange(url, headers, part, SegmentPlan.range(i, total), counter)
+                            fetchRange(url, headers, part, SegmentPlan.range(i, total), total, counter)
                             state.markDone(i)
                         }
                     }
                 }
             }
-            state.delete()
+            // Keep the manifest until task cleanup, including restarts during media merging.
         } else {
-            fetchSequential(url, headers, part, counter)
+            if (ChunkState.stateFile(part).exists() || File(part.path + ".chunks.tmp").exists()) {
+                RandomAccessFile(part, "rw").use { it.setLength(0) }
+                ChunkState.stateFile(part).delete()
+                File(part.path + ".chunks.tmp").delete()
+            }
+            fetchSequential(url, headers, part, counter, onTotal)
         }
     }
 
     private suspend fun probe(url: String, headers: Map<String, String>): Pair<Long, Boolean> = withContext(Dispatchers.IO) {
         http.newCall(request(url, headers).header("Range", "bytes=0-0").build()).execute().use { r ->
             when {
-                r.code == 206 -> (r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L) to true
+                r.code == 206 -> {
+                    val range = ResponseRange.parse(r.header("Content-Range"))
+                        ?: throw IOException("Invalid byte range response")
+                    if (range.first != 0L || range.last != 0L) throw IOException("Unexpected byte range response")
+                    range.total to true
+                }
                 r.isSuccessful -> (r.body.contentLength()) to false
                 else -> throw HttpStatusException(r.code)
             }
         }
     }
 
-    private suspend fun fetchRange(url: String, headers: Map<String, String>, part: File, range: LongRange, counter: AtomicLong) {
+    private suspend fun fetchRange(url: String, headers: Map<String, String>, part: File, range: LongRange, total: Long, counter: AtomicLong) {
         var pos = range.first
         var attempt = 0
         while (pos <= range.last) {
             currentCoroutineContext().ensureActive()
             try {
                 http.newCall(request(url, headers).header("Range", "bytes=$pos-${range.last}").build()).execute().use { r ->
-                    if (r.code != 206) throw HttpStatusException(r.code)
+                    if (!r.isSuccessful) throw HttpStatusException(r.code)
+                    if (r.code != 206) throw IOException("The server ignored the byte range")
+                    if (ResponseRange.parse(r.header("Content-Range")) != ResponseRange(pos, range.last, total)) {
+                        throw IOException("Unexpected byte range response")
+                    }
                     RandomAccessFile(part, "rw").use { raf ->
                         val ch = raf.channel
                         val buf = ByteArray(64 * 1024)
                         val input = r.body.byteStream()
                         while (pos <= range.last) {
-                            val n = input.read(buf)
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf, 0, minOf(buf.size.toLong(), range.last - pos + 1).toInt())
                             if (n < 0) break
-                            ch.write(ByteBuffer.wrap(buf, 0, n), pos)
+                            val bytes = ByteBuffer.wrap(buf, 0, n)
+                            var at = pos
+                            while (bytes.hasRemaining()) at += ch.write(bytes, at)
                             pos += n
                             counter.addAndGet(n.toLong())
-                            currentCoroutineContext().ensureActive()
+                            attempt = 0
                         }
+                        if (pos <= range.last) throw IOException("Connection closed early")
                     }
                 }
-            } catch (x: HttpStatusException) {
-                throw x
             } catch (x: IOException) {
-                if (++attempt > 5) throw x
+                val fatal = x is HttpStatusException && x.code in 400..499 && x.code != 408 && x.code != 429
+                if (fatal || ++attempt > 5) throw x
                 delay(1000L * attempt)
             }
         }
+        // Flush outside the network retry loop: a failed disk flush must not mark the chunk complete.
+        RandomAccessFile(part, "rw").use { it.channel.force(false) }
     }
 
-    private suspend fun fetchSequential(url: String, headers: Map<String, String>, part: File, counter: AtomicLong) = withContext(Dispatchers.IO) {
+    private suspend fun fetchSequential(url: String, headers: Map<String, String>, part: File, counter: AtomicLong, onTotal: (Long) -> Unit) = withContext(Dispatchers.IO) {
         var attempt = 0
         while (true) {
             val done = if (part.exists()) part.length() else 0L
@@ -392,8 +411,19 @@ internal class DesktopDownloadEngine(
             try {
                 val req = request(url, headers).apply { if (done > 0) header("Range", "bytes=$done-") }.build()
                 http.newCall(req).execute().use { r ->
+                    if (r.code == 416 && done > 0 && r.header("Content-Range") == "bytes */$done") {
+                        onTotal(done)
+                        return@withContext
+                    }
                     if (!r.isSuccessful) throw HttpStatusException(r.code)
                     val append = r.code == 206
+                    val expected = if (append) {
+                        val range = ResponseRange.parse(r.header("Content-Range"))
+                            ?: throw IOException("Invalid byte range response")
+                        if (range.first != done || range.last != range.total - 1) throw IOException("Unexpected byte range response")
+                        range.total
+                    } else r.body.contentLength()
+                    onTotal(expected)
                     if (!append) counter.set(0)
                     java.io.FileOutputStream(part, append).use { out ->
                         val input = r.body.byteStream()
@@ -406,6 +436,8 @@ internal class DesktopDownloadEngine(
                             ensureActive()
                         }
                     }
+                    if (expected > 0 && counter.get() != expected) throw IOException("Connection closed early")
+                    onTotal(counter.get())
                 }
                 return@withContext
             } catch (x: HttpStatusException) {
@@ -418,7 +450,8 @@ internal class DesktopDownloadEngine(
     }
 
     private fun request(url: String, headers: Map<String, String>) = Request.Builder().url(url).apply {
-        headers.forEach { (k, v) -> header(k, v) }
+        headers.forEach { (k, v) -> if (!k.equals("Range", true) && !k.equals("Accept-Encoding", true)) header(k, v) }
+        header("Accept-Encoding", "identity")
         if (headers.keys.none { it.equals("User-Agent", true) }) header("User-Agent", USER_AGENT)
     }
 

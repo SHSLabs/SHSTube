@@ -34,3 +34,6 @@ service-account*.json
 *-service-account.json
 .env
 .env.*
+
+# ---- Local agent worktrees ----
+/.claude/worktrees/

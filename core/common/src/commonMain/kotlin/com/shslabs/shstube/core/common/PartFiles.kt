@@ -10,10 +10,10 @@ import java.io.File
 object PartFiles {
     fun of(filePath: String, taskId: Long, partsDir: File?): List<File> = buildList {
         for (p in listOf("$filePath.part", "$filePath.audio.part")) {
-            add(File(p)); add(File("$p.idx")); add(File("$p.chunks")); add(File("$p.merging"))
+            add(File(p)); add(File("$p.idx")); add(File("$p.chunks")); add(File("$p.chunks.tmp")); add(File("$p.merging"))
         }
-        partsDir?.listFiles { f -> f.name.startsWith("task-$taskId.") }?.let { addAll(it) }
+        partsDir?.listFiles { f -> f.name == "task-$taskId" || f.name.startsWith("task-$taskId.") }?.let { addAll(it) }
     }
 
-    fun delete(filePath: String, taskId: Long, partsDir: File?) = of(filePath, taskId, partsDir).forEach { it.delete() }
+    fun delete(filePath: String, taskId: Long, partsDir: File?) = of(filePath, taskId, partsDir).forEach { it.deleteRecursively() }
 }
