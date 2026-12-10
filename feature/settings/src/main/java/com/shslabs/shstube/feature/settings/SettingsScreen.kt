@@ -44,6 +44,7 @@ class SettingsActions(
     val appManager: () -> Unit,
     val region: () -> Unit,
     val about: () -> Unit,
+    val assistant: () -> Unit,
 )
 
 @Composable
@@ -124,6 +125,12 @@ fun SettingsScreen(actions: SettingsActions) {
                     SwitchRow("Recommended on home", "Show videos picked for you (or trending) on the Home tab", s.showTrending, QtIcons.TrendingUp) { v ->
                         vm.update { it.copy(showTrending = v) }
                     }
+                }
+            }
+            item { GroupLabel("Assistant") }
+            item {
+                SettingsGroup {
+                    NavRow(QtIcons.Feedback, "SHS Tube Assistant", "Chat with SHS Tube Assistant by SHS Lab", onClick = actions.assistant)
                 }
             }
             item { GroupLabel("Download tools") }

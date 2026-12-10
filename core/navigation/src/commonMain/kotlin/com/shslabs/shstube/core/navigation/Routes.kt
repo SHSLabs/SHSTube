@@ -55,6 +55,8 @@ const val GALLERY_VIDEOS = Long.MIN_VALUE + 2
 const val GALLERY_AUDIOS = Long.MIN_VALUE + 3
 
 // Settings
+@Serializable data object AssistantRoute
+@Serializable data object AssistantSettingsRoute
 @Serializable data object DownloadSettingsRoute
 @Serializable data object PlayerSettingsRoute
 @Serializable data object NotificationSettingsRoute

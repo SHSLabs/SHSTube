@@ -65,6 +65,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         val autoplayNext = booleanPreferencesKey("autoplay_next")
         val showTrending = booleanPreferencesKey("show_trending")
         val captionStyle = stringPreferencesKey("caption_style")
+        val assistantApiKey = stringPreferencesKey("assistant_api_key")
     }
 
     val settings: Flow<AppSettings> = dataStore.data.map(::settingsFrom)
@@ -117,6 +118,8 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
             p[K.autoplayNext] = s.autoplayNext
             p[K.showTrending] = s.showTrending
             p[K.captionStyle] = s.captionStyle.encode()
+            if (s.assistantApiKey.isBlank()) p.remove(K.assistantApiKey)
+            else p[K.assistantApiKey] = s.assistantApiKey.trim()
         }
     }
 
@@ -173,6 +176,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         autoplayNext = p[K.autoplayNext] ?: true,
         showTrending = p[K.showTrending] ?: false,
         captionStyle = com.shslabs.shstube.core.model.CaptionStyle.decode(p[K.captionStyle]),
+        assistantApiKey = p[K.assistantApiKey] ?: "",
     )
 }
 

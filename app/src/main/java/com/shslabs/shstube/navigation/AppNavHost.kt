@@ -73,6 +73,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import com.shslabs.shstube.feature.settings.AboutScreen
+import com.shslabs.shstube.feature.settings.AssistantScreen
+import com.shslabs.shstube.feature.settings.AssistantSettingsScreen
 import com.shslabs.shstube.feature.settings.MeScreen
 import com.shslabs.shstube.feature.settings.DownloadSettingsScreen
 import com.shslabs.shstube.feature.settings.NotificationSettingsScreen
@@ -356,6 +358,7 @@ fun AppNavHost(nav: NavHostController) {
                         appManager = { nav.navigate(AppManagerRoute) },
                         region = { nav.navigate(LanguageRoute) },
                         about = { nav.navigate(AboutRoute) },
+                        assistant = { nav.navigate(AssistantRoute) { launchSingleTop = true } },
                     ),
                 )
             }
@@ -365,6 +368,10 @@ fun AppNavHost(nav: NavHostController) {
             ) {
                 MeScreen()
             }
+            composable<AssistantRoute> {
+                AssistantScreen(onBack = { nav.popBackStack() }, onSettings = { nav.navigate(AssistantSettingsRoute) })
+            }
+            composable<AssistantSettingsRoute> { AssistantSettingsScreen(onBack = { nav.popBackStack() }) }
             composable<DownloadSettingsRoute> { DownloadSettingsScreen(nav::popBackStack) }
             composable<PlayerSettingsRoute> { PlayerSettingsScreen(nav::popBackStack) }
             composable<NotificationSettingsRoute> { NotificationSettingsScreen(nav::popBackStack) }
