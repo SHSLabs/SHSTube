@@ -9,6 +9,8 @@ import com.shslabs.shstube.core.model.FormatKind
 import com.shslabs.shstube.core.model.StreamProtocol
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import java.io.File
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -45,11 +47,48 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
         if (started) return@withLock
         started = true
         withContext(Dispatchers.IO) {
-            val ok = runCatching { YoutubeDL.getInstance().init(context) }
-                .onFailure { Log.e(TAG, "yt-dlp init failed", it) }.isSuccess
+            val ok = runCatching {
+                YoutubeDL.getInstance().init(context)
+                installBundledEngine()
+            }.onFailure { Log.e(TAG, "yt-dlp init failed", it) }.isSuccess
             ready.complete(ok)
         }
     }
+
+    private val engineFile: File
+        get() = File(File(context.noBackupFilesDir, YoutubeDL.baseName), "${YoutubeDL.ytdlpDirName}/${YoutubeDL.ytdlpBin}")
+
+    /** Existing installs retain the wrapper's old zipapp unless it is explicitly replaced. */
+    private fun installBundledEngine() {
+        val target = engineFile
+        val installed = engineVersion(target)
+        // Leave newer in-app updates alone, and only migrate an older engine once per bundled release.
+        if (prefs.getString(KEY_BUNDLED, null) == BUNDLED_VERSION && installed != null) return
+        if (installed == null || installed < BUNDLED_VERSION) {
+            val tmp = File(target.parentFile, "yt-dlp.bundled")
+            try {
+                context.resources.openRawResource(com.yausername.youtubedl_android.R.raw.ytdlp).use { input ->
+                    tmp.outputStream().use { input.copyTo(it) }
+                }
+                check(engineVersion(tmp) == BUNDLED_VERSION) { "Unexpected bundled yt-dlp version" }
+                check(tmp.renameTo(target)) { "Couldn't install bundled yt-dlp" }
+                prefs.edit().remove("etag").remove(KEY_CHECKED).apply()
+            } finally {
+                tmp.delete()
+            }
+        }
+        prefs.edit().putString(KEY_BUNDLED, BUNDLED_VERSION).apply()
+    }
+
+    /** Read the zipapp's own version, not the wrapper's updater preferences (which may be stale). */
+    private fun engineVersion(file: File): String? = runCatching {
+        ZipFile(file).use { zip ->
+            val entry = zip.getEntry("yt_dlp/version.py") ?: return@use null
+            val source = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            Regex("""(?m)^__version__ = ['"](\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)['"]""")
+                .find(source)?.groupValues?.get(1)
+        }
+    }.getOrNull()
 
     /**
      * Downloads the latest yt-dlp release straight from its release URL (no GitHub API, so no rate limits)
@@ -72,7 +111,7 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
         if (!awaitReady()) return@withContext null
         prefs.edit().putLong(KEY_CHECKED, System.currentTimeMillis()).apply()
         runCatching {
-            val target = java.io.File(context.noBackupFilesDir, "youtubedl-android/yt-dlp/yt-dlp")
+            val target = engineFile
             val req = okhttp3.Request.Builder().url(RELEASE_URL)
                 .apply { prefs.getString("etag", null)?.let { header("If-None-Match", it) } }
                 .build()
@@ -90,11 +129,11 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
                 if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() }
                 r.header("ETag")?.let { prefs.edit().putString("etag", it).apply() }
             }
-            YoutubeDL.getInstance().version(context)
+            version()
         }.onFailure { Log.w(TAG, "yt-dlp update failed: ${it.message}") }.getOrNull()
     }
 
-    fun version(): String? = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
+    fun version(): String? = engineVersion(engineFile)
 
     private val http = okhttp3.OkHttpClient.Builder()
         .followRedirects(true).readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
@@ -105,8 +144,8 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
     }
 
     /**
-     * The engine bundled in the APK is months old and sites change often, so a fresh install first waits (briefly)
-     * for the latest release, and a failure on a stale engine updates it and tries once more.
+     * Sites change often, so a fresh install first waits (briefly) for the latest stable release;
+     * a failure on a stale engine updates it and tries once more.
      */
     override suspend fun extract(url: String, headers: Map<String, String>): ExtractedPage? = withContext(Dispatchers.IO) {
         if (!awaitReady()) return@withContext null
@@ -144,6 +183,9 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
 
     companion object {
         private const val TAG = "YtDlp"
+        // Keep in sync with app/src/main/res/raw/ytdlp and its bundled license notice.
+        private const val BUNDLED_VERSION = "2026.12.06"
+        private const val KEY_BUNDLED = "bundled_version"
         private const val KEY_CHECKED = "checked_at"
         private const val FIRST_UPDATE_WAIT_MS = 45_000L
         private const val RETRY_UPDATE_AFTER_MS = 60 * 60 * 1000L
