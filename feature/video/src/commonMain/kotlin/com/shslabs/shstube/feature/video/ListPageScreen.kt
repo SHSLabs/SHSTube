@@ -107,6 +107,14 @@ fun ListPageScreen(url: String, isChannel: Boolean, onBack: () -> Unit, onOpen: 
         onOpen(list[index])
     }
 
+    fun openChannelItem(item: MediaItem) {
+        val entries = if (ui.section == ChannelSection.Home) {
+            ui.shelves.firstOrNull { (_, list) -> item in list }?.second.orEmpty()
+        } else ui.items
+        com.shslabs.shstube.core.navigation.VideoQueue.startFeed(ui.header?.title ?: "Channel", entries, item)
+        onOpen(item)
+    }
+
     // Android 10 and older need storage permission before saving into Downloads.
     var pendingQuality by remember { mutableStateOf<Pair<BatchScope, BatchQuality>?>(null) }
     val askStorage = {
@@ -240,7 +248,7 @@ fun ListPageScreen(url: String, isChannel: Boolean, onBack: () -> Unit, onOpen: 
                     }
                     when (val section = ui.section) {
                         ChannelSection.Home -> channelHome(
-                            ui, onOpen = onOpen, onDownload = { sheet.open(it) }, onSeeAll = { vm.select(ChannelSection.Tab(it)) },
+                            ui, onOpen = ::openChannelItem, onDownload = { sheet.open(it) }, onSeeAll = { vm.select(ChannelSection.Tab(it)) },
                             onRetry = vm::retryShelves,
                         )
                         ChannelSection.About -> item(key = "about") { ChannelAbout(ui) }
@@ -250,7 +258,7 @@ fun ListPageScreen(url: String, isChannel: Boolean, onBack: () -> Unit, onOpen: 
                         }
                         else if (section.tab == ChannelTab.SHORTS && !selecting) {
                             if (ui.items.isEmpty()) item { EmptyBox("No Shorts", modifier = Modifier.fillMaxWidth()) }
-                            shortsGrid(ui.items, shortColumns, onOpen = onOpen, onDownload = { sheet.open(it) })
+                            shortsGrid(ui.items, shortColumns, onOpen = ::openChannelItem, onDownload = { sheet.open(it) })
                         }
                         null -> Unit
                     }
@@ -268,10 +276,8 @@ fun ListPageScreen(url: String, isChannel: Boolean, onBack: () -> Unit, onOpen: 
                                         if (selectable) selected = if (isSelected) selected - item.url else selected + item.url
                                         else if (!selecting) {
                                             val i = videos.indexOf(item)
-                                            if (isChannel) {
-                                                com.shslabs.shstube.core.navigation.VideoQueue.startFeed(ui.header?.title ?: "Channel", videos, item)
-                                                onOpen(item)
-                                            } else if (i >= 0) playFrom(videos, i) else onOpen(item)
+                                            if (isChannel) openChannelItem(item)
+                                            else if (i >= 0) playFrom(videos, i) else onOpen(item)
                                         }
                                     },
                                     onDownload = if (selecting) null else ({ sheet.open(item) }),

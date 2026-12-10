@@ -144,10 +144,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Honor Background play even when the video is collapsed into the mini-player.
+        // Gallery playback has its own activity lifecycle; this activity owns in-app video and the mini-player.
         val playback = player.state.value
-        if (!isChangingConfigurations && !PipState.floating.value && playback.current?.isVideo == true &&
-            !playback.audioOnly && !player.prefs.backgroundPlay) player.pause()
+        val current = playback.current
+        if (!isChangingConfigurations && !PipState.floating.value && current?.isVideo == true &&
+            !current.id.startsWith("gallery:") && !playback.audioOnly && !player.prefs.backgroundPlay) player.pause()
     }
 
     override fun onNewIntent(intent: Intent) {
