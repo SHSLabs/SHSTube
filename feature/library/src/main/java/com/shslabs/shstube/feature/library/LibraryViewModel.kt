@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -33,6 +34,7 @@ data class LibraryUi(
     val filter: LibraryFilter = LibraryFilter.ALL,
     val query: String = "",
     val loaded: Boolean = false,
+    val error: String? = null,
     /** How far each file was watched (0..1), by file path, from the playback history. */
     val watched: Map<String, Float> = emptyMap(),
     /** Counts use the same visible, completed records as the file list, before type and search filters. */
@@ -51,6 +53,7 @@ class LibraryViewModel(
     val query = MutableStateFlow("")
     /** Bumped to look at the disk again (files deleted by another app while QuickTube was in the background). */
     private val diskCheck = MutableStateFlow(0)
+    private val reload = MutableStateFlow(0)
 
     /** Finished downloads whose file is still on the device; gone ones are listed under Settings → Deleted downloads. */
     private val present = combine(library.downloads, diskCheck) { all, _ ->
@@ -68,14 +71,17 @@ class LibraryViewModel(
         val done = completed.filter(f::matches)
             .filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }
         LibraryUi(
-            active = visible.filter { it.status != DownloadStatus.COMPLETED },
+            active = visible.unfinishedDownloads(),
             done = done, filter = f, query = q, loaded = true, watched = w,
             counts = LibraryFilter.entries.associateWith { section -> completed.count(section::matches) },
         )
+    }.retryWhen { cause, _ ->
+        if (cause is CancellationException) return@retryWhen false
+        val attempt = reload.value
+        emit(LibraryUi(loaded = true, error = "Couldn't load downloads"))
+        reload.first { it != attempt }
+        true
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
-
-    val active = library.downloads.map { l -> l.filter { it.status != DownloadStatus.COMPLETED && !it.inVault && it.deletedAt == 0L } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         player.onPositionSave = { id, pos ->
@@ -84,6 +90,7 @@ class LibraryViewModel(
     }
 
     fun recheckFiles() = diskCheck.update { it + 1 }
+    fun reloadDownloads() = reload.update { it + 1 }
 
     /** Plays [task] with the rest of the visible list of the same kind as the queue. */
     fun play(task: DownloadTask, audioOnly: Boolean = false) {

@@ -202,8 +202,9 @@ fun LibraryScreen(
             Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = space.lg + LocalBottomBarHeight.current),
         ) {
-            if (ui.active.isNotEmpty() && sel == null && !searching) item(key = "active") {
-                ActiveCard(ui.active.first(), ui.active.size, speeds[ui.active.first().id] ?: 0, onOpenDownloading)
+            if (ui.active.isNotEmpty() && sel == null) item(key = "active") {
+                val task = ui.active.first()
+                ActiveCard(task, ui.active.size, speeds[task.id] ?: 0, onOpenDownloading)
             }
             if (sel == null) item(key = "categories") {
                 LazyRow(
@@ -229,7 +230,13 @@ fun LibraryScreen(
             if (!ui.loaded) item(key = "loading") {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(space.lg))
             }
-            if (ui.loaded && ui.done.isEmpty()) item(key = "empty") {
+            ui.error?.let { error -> item(key = "error") {
+                Column(Modifier.fillMaxWidth().padding(space.lg)) {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = vm::reloadDownloads, shape = MaterialTheme.shapes.medium) { Text("Retry downloads") }
+                }
+            } }
+            if (ui.loaded && ui.error == null && ui.done.isEmpty()) item(key = "empty") {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     EmptyBox(
                         when {
@@ -317,12 +324,16 @@ private fun ActiveCard(task: DownloadTask, count: Int, speed: Long, onClick: () 
     ) {
         Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.sm)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Downloading ($count)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                Icon(QtIcons.ChevronRight, "View active downloads", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Unfinished downloads ($count)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Icon(QtIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             DownloadSourceBadge(task)
-            GradientProgress(task.progress, indeterminate = task.status == DownloadStatus.MERGING || task.totalBytes <= 0)
+            GradientProgress(task.progress, indeterminate = task.status == DownloadStatus.MERGING || (task.status == DownloadStatus.RUNNING && task.totalBytes <= 0))
+            if (task.totalBytes > 0 && task.status == DownloadStatus.RUNNING) Text(
+                "${(task.progress * 100).toInt()}%", style = MonoTextStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text(
                 statusText(task, speed), style = MonoTextStyle,
                 color = if (task.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,

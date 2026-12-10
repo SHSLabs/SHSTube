@@ -24,8 +24,6 @@ import androidx.compose.foundation.background
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
@@ -108,8 +106,8 @@ import org.koin.compose.koinInject
 private val tabs = listOf(
     NavTab(HomeRoute, "Home", QtIcons.Home, QtIcons.Home),
     NavTab(LibraryRoute, "Downloads", QtIcons.Download, QtIcons.Download),
-    NavTab(SettingsRoute, "Settings", QtIcons.Settings, QtIcons.Settings),
     NavTab(MeRoute, "Me", QtIcons.Person, QtIcons.Person),
+    NavTab(SettingsRoute, "Settings", QtIcons.Settings, QtIcons.Settings),
 )
 
 @Composable

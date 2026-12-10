@@ -44,7 +44,7 @@ internal class DownloadNotifier(
     }
 
     /** The service couldn't go foreground and stopped; the next download tries to start it again. */
-    fun serviceStopped() { serviceRunning = false }
+    fun serviceStopped() { serviceRunning = false; minimalShown = false }
 
     /** Starts/stops the foreground service and redraws the progress notification. */
     fun refresh(hasWork: Boolean) {
@@ -71,8 +71,10 @@ internal class DownloadNotifier(
             }
             if (!canPost()) return@launch
             // "Download progress" off: Android still needs a notification while downloads run, so it's one quiet line.
-            if (settings.current().notifyProgress) nm.notify(ID_PROGRESS, progressNotification(running))
-            else if (!minimalShown) { nm.notify(ID_PROGRESS, minimalNotification()); minimalShown = true }
+            if (settings.current().notifyProgress) {
+                minimalShown = false
+                nm.notify(ID_PROGRESS, progressNotification(running))
+            } else if (!minimalShown) { nm.notify(ID_PROGRESS, minimalNotification()); minimalShown = true }
         }
     }
 
@@ -89,7 +91,7 @@ internal class DownloadNotifier(
         val first = running.firstOrNull()
         val total = running.sumOf { (it.totalBytes + it.audioTotalBytes.coerceAtLeast(0)).coerceAtLeast(0) }
         val done = running.sumOf { it.downloadedBytes + it.audioDownloadedBytes }
-        val percent = if (total > 0) (done * 100 / total).toInt() else 0
+        val percent = if (total > 0) (done.toDouble() / total * 100).toInt().coerceIn(0, 100) else 0
         val title = when {
             first == null -> "Preparing downloads"
             running.size == 1 -> first.title

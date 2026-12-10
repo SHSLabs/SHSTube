@@ -18,7 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.material3.MaterialTheme
+import com.shslabs.shstube.core.designsystem.QtDepth
+import com.shslabs.shstube.core.designsystem.spacing
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shslabs.shstube.core.data.PlaybackHistoryRepository
 import com.shslabs.shstube.core.designsystem.QtCard
@@ -50,7 +53,7 @@ fun PlayerSettingsScreen(onBack: () -> Unit) {
     fun set(transform: (AppSettings) -> AppSettings) = vm.update(transform)
 
     Scaffold(topBar = { QtTopBar("Player", onBack) }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).readableWidth().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).readableWidth().verticalScroll(rememberScrollState())) {
             GroupLabel("History")
             QtCard {
                 SwitchRow(
@@ -67,7 +70,7 @@ fun PlayerSettingsScreen(onBack: () -> Unit) {
                 NavRow(
                     QtIcons.DeleteSweep, "Clear playback history",
                     if (historyCount == 0) "Nothing saved yet" else "$historyCount video${if (historyCount == 1) "" else "s"} remembered",
-                    tint = androidx.compose.ui.graphics.Color(0xFFFF5C93),
+                    tint = MaterialTheme.colorScheme.error,
                 ) { if (historyCount > 0) confirmClear = true }
             }
             GroupLabel("Playback")
@@ -133,7 +136,7 @@ fun PlayerSettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(MaterialTheme.spacing.xxl))
         }
     }
 
@@ -150,6 +153,8 @@ fun PlayerSettingsScreen(onBack: () -> Unit) {
 private fun <T> ChoiceDialog(c: Choice<T>, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        tonalElevation = QtDepth.Elevation,
         title = { Text(c.title) },
         text = { Column { c.options.forEach { o -> RadioRow(c.label(o), o == c.selected) { c.onPick(o); onDismiss() } } } },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },

@@ -16,6 +16,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -55,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -74,6 +76,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -489,7 +493,18 @@ internal fun BrowserPage(
                     Icon(if (saved) QtIcons.Bookmark else QtIcons.BookmarkBorder, if (saved) "Remove bookmark" else "Bookmark current page")
                 }
             }
-            if (ui.progress in 1..99) LinearProgressIndicator(progress = { ui.progress / 100f }, modifier = Modifier.fillMaxWidth())
+            if (ui.progress in 1..99 && ui.pageError == null) LinearProgressIndicator(progress = { ui.progress / 100f }, modifier = Modifier.fillMaxWidth())
+            ui.pageError?.let { error ->
+                Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg)) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    TextButton(onClick = { webView?.reload() }, shape = MaterialTheme.shapes.medium) { Text("Retry page") }
+                }
+            }
+            if (ui.url == "about:blank" && !silent) {
+                Text("Tap the address bar to search or enter a web address", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg))
+            }
             AndroidView(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 factory = { ctx ->
@@ -573,6 +588,14 @@ internal fun BrowserPage(
                                 if (!isActive) return true
                                 runCatching { view.context.startActivity(intent) }.onFailure { if (fallback != null) view.loadUrl(fallback) }
                                 return true
+                            }
+
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                if (request.isForMainFrame) vm.onPageError(request.url.toString(), "Couldn't load this page. Check your connection and try again.")
+                            }
+
+                            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                                if (request.isForMainFrame) vm.onPageError(request.url.toString(), "This page returned HTTP ${response.statusCode}.")
                             }
 
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = run { vm.onPageStarted(url); updateNavigation(view) }

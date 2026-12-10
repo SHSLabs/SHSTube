@@ -148,7 +148,7 @@ private fun BadgedIcon(icon: ImageVector, tint: Color, badge: Int) {
         if (badge > 0) Box(
             Modifier.align(Alignment.TopEnd).padding(start = 14.dp).size(16.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error),
             contentAlignment = Alignment.Center,
-        ) { Text(if (badge > 9) "9+" else "$badge", color = Color.White, style = MaterialTheme.typography.labelSmall) }
+        ) { Text(if (badge > 9) "9+" else "$badge", color = MaterialTheme.colorScheme.onError, style = MaterialTheme.typography.labelSmall) }
     }
 }
 

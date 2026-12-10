@@ -45,7 +45,14 @@ internal class AndroidTorrentPlatform(private val context: Context, private val 
     override fun keepAlive(active: Boolean) {
         if (foreground == active) return
         val intent = Intent(context, TorrentService::class.java)
-        if (active) ContextCompat.startForegroundService(context, intent) else context.stopService(intent)
-        foreground = active
+        if (active) {
+            // Background service starts can be refused on Android 12+; keep publishing transfer state
+            // and retry on the next session update rather than breaking the Downloads progress feed.
+            TorrentService.startRequested()
+            foreground = runCatching { ContextCompat.startForegroundService(context, intent) }.isSuccess
+        } else {
+            TorrentService.requestStop()
+            foreground = false
+        }
     }
 }

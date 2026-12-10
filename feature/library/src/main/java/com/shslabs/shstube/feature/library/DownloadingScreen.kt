@@ -61,7 +61,8 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun DownloadingScreen(onBack: () -> Unit) {
     val vm = koinViewModel<LibraryViewModel>()
-    val active by vm.active.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val active = ui.active
     val speeds by vm.speeds.collectAsStateWithLifecycle()
     var cancel by remember { mutableStateOf<Long?>(null) }
     val anyRunning = active.any { it.status.isActive }
@@ -75,7 +76,7 @@ fun DownloadingScreen(onBack: () -> Unit) {
         ) {
             DownloadAction(QtIcons.ArrowBack, "Back", onBack)
             Text(
-                "Downloading (${active.size})", Modifier.weight(1f).semantics { heading() },
+                "Unfinished downloads (${active.size})", Modifier.weight(1f).semantics { heading() },
                 style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             if (active.isNotEmpty()) TextButton(
@@ -87,7 +88,13 @@ fun DownloadingScreen(onBack: () -> Unit) {
             }
         }
     }) { pad ->
-        if (active.isEmpty()) Box(
+        if (!ui.loaded) Column(Modifier.fillMaxSize().padding(pad).padding(space.lg)) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Loading downloads…", modifier = Modifier.padding(top = space.md))
+        } else if (ui.error != null) Column(Modifier.fillMaxSize().padding(pad).padding(space.lg)) {
+            Text(ui.error.orEmpty(), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = vm::reloadDownloads, shape = MaterialTheme.shapes.medium) { Text("Retry downloads") }
+        } else if (active.isEmpty()) Box(
             Modifier.fillMaxSize().padding(pad).padding(bottom = LocalBottomBarHeight.current).readableWidth(),
             contentAlignment = Alignment.Center,
         ) {

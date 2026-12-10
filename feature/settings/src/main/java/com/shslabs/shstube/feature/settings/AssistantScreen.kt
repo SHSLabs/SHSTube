@@ -67,12 +67,13 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = spacing.sm),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
-                TextButton(onClick = onSettings, shape = MaterialTheme.shapes.medium) { Text("API key settings") }
+                TextButton(onClick = onSettings, modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.medium) { Text("Assistant settings") }
                 TextButton(
                     onClick = vm::clear,
                     enabled = !chat.isSending && chat.messages.size > 1,
+                    modifier = Modifier.weight(1f),
                     shape = MaterialTheme.shapes.medium,
                 ) { Text("New chat") }
             }

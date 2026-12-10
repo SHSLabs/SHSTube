@@ -5,8 +5,8 @@ import kotlinx.serialization.Serializable
 // Bottom-bar and navigation-rail destinations, in display order.
 @Serializable data object HomeRoute
 @Serializable data object LibraryRoute
-@Serializable data object SettingsRoute
 @Serializable data object MeRoute
+@Serializable data object SettingsRoute
 
 // Discover / download
 @Serializable data object TorrentsRoute

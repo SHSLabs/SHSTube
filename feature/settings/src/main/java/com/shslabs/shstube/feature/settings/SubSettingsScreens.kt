@@ -263,15 +263,13 @@ fun AboutScreen(onBack: () -> Unit) {
 }
 
 
-/** Shown on Android 13+ when notifications are blocked; opens the system screen to allow them. */
+/** Shown when app notifications are blocked; rechecks after returning from system settings. */
 @Composable
 fun NotificationPermissionBanner() {
     val context = LocalContext.current
-    if (android.os.Build.VERSION.SDK_INT < 33) return
-    var granted by remember { mutableStateOf(true) }
+    var granted by remember { mutableStateOf(androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
-        granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
+        granted = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
         onPauseOrDispose {}
     }
     if (granted) return
@@ -287,13 +285,17 @@ fun NotificationPermissionBanner() {
     ) {
         Column(Modifier.padding(spacing.lg), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(spacing.sm)) {
             Text("Notifications are off", style = MaterialTheme.typography.titleSmall)
-            Text("Allow them to see download progress", style = MaterialTheme.typography.bodyMedium)
+            Text("Allow notifications to see download progress and completion alerts", style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = {
-                context.startActivity(
+                val intent = if (android.os.Build.VERSION.SDK_INT >= 26) {
                     android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
-                )
-            }) { Text("Allow") }
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                } else {
+                    android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${context.packageName}"))
+                }
+                context.startActivity(intent)
+            }) { Text("Open notification settings") }
         }
     }
 }

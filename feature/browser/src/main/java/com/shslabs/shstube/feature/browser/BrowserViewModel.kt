@@ -62,6 +62,7 @@ data class BrowserUi(
     val pageMedia: PageMedia? = null,
     val pageImage: String? = null,
     val sniffed: List<SniffedMedia> = emptyList(),
+    val pageError: String? = null,
 )
 
 class BrowserViewModel(
@@ -119,6 +120,7 @@ class BrowserViewModel(
     }
 
     fun onPageStarted(url: String) {
+        _ui.update { it.copy(pageError = null, progress = 0) }
         lastRecordedUrl = null
         onNavigated(url)
         instagramPageAttempts.remove(url)
@@ -143,7 +145,7 @@ class BrowserViewModel(
     }
 
     private fun recordVisit(url: String, title: String?) {
-        if (!recordHistory || lastRecordedUrl == url || !BrowserLibraryStore.isWebPage(url)) return
+        if (!recordHistory || _ui.value.pageError != null || lastRecordedUrl == url || !BrowserLibraryStore.isWebPage(url)) return
         lastRecordedUrl = url
         viewModelScope.launch { repo.recordVisit(title.orEmpty(), url) }
     }
@@ -225,6 +227,12 @@ class BrowserViewModel(
         sheet.openDirect(target)
         instagramOpened = url
         true
+    }
+
+    fun onPageError(url: String, message: String) {
+        if (_ui.value.url == url) _ui.update {
+            it.copy(pageError = message, progress = 100, mainVideo = null, pageMedia = null)
+        }
     }
 
     fun onProgress(p: Int, canGoBack: Boolean, canGoForward: Boolean) = _ui.update {

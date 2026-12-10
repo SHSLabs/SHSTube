@@ -112,7 +112,7 @@ fun SettingsScreen(actions: SettingsActions) {
                 SettingsGroup {
                     NavRow(QtIcons.Download, "Download settings", "Path, speed limit, tasks", onClick = actions.downloadSettings)
                     RowDivider()
-                    NavRow(QtIcons.PlayCircle, "Player", "Resume, history, gestures, picture-in-picture", onClick = actions.playerSettings)
+                    NavRow(QtIcons.PlayCircle, "Player", "Background play, autoplay, gestures, picture-in-picture", onClick = actions.playerSettings)
                     RowDivider()
                     NavRow(QtIcons.Notifications, "Notification settings", onClick = actions.notificationSettings)
                     RowDivider()

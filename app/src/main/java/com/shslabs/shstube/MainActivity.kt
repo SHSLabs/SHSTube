@@ -13,8 +13,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import com.shslabs.shstube.core.playerui.PipState
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +28,6 @@ import com.shslabs.shstube.core.designsystem.MotionTokens
 import com.shslabs.shstube.core.downloadsheet.DownloadSheetController
 import com.shslabs.shstube.core.media.PlayerController
 import com.shslabs.shstube.core.model.AppSettings
-import com.shslabs.shstube.core.model.ThemeMode
 import com.shslabs.shstube.core.navigation.DownloadingRoute
 import com.shslabs.shstube.core.navigation.LibraryRoute
 import com.shslabs.shstube.core.navigation.PlayerRoute
@@ -162,6 +159,7 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("open")?.let { open ->
             when {
                 open == "downloads" -> navigate(DownloadingRoute)
+                open == "torrents" -> navigate(com.shslabs.shstube.core.navigation.TorrentsRoute)
                 open == "player" -> {
                     val current = player.state.value.current
                     if (current?.id?.startsWith("gallery:") == true) {
