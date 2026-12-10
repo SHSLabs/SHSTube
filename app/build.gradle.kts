@@ -64,8 +64,8 @@ android {
             "\"${localProps.getProperty("agnes.model", "agnes-3.0-flash")}\"",
         )
         buildConfigField("String", "AGNES_API_KEY", "\"${localProps.getProperty("agnes.api.key", "")}\"")
-        // Phones only (the bundled Python is per-ABI); keeps the APK small.
-        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
+        // Keep native torrent support available on phones and x86 emulators.
+        ndk { abiFilters += setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
     }
 
     buildTypes {
@@ -93,7 +93,7 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
             isUniversalApk = true
         }
     }

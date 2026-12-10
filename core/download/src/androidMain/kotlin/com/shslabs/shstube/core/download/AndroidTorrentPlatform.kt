@@ -3,6 +3,7 @@ package com.shslabs.shstube.core.download
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
+import android.net.wifi.WifiManager
 import android.os.Environment
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -11,8 +12,24 @@ internal class AndroidTorrentPlatform(private val context: Context, private val 
     override val stateDirectory = File(context.noBackupFilesDir, "torrents/state")
     override val stagingDirectory = File(context.noBackupFilesDir, "torrents/payload")
     private var foreground = false
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun loadNativeLibrary() { System.loadLibrary("torrent4j") }
+
+    override fun setDiscoveryActive(active: Boolean) {
+        // Release as soon as the session is idle, blocked or leaves Wi-Fi; never hold for paused jobs.
+        val wifiActive = active && network.currentType() == NetworkType.WIFI
+        if (wifiActive && multicastLock == null) {
+            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wifi?.createMulticastLock("torrent-lsd")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } else if (!wifiActive) {
+            multicastLock?.let { if (it.isHeld) it.release() }
+            multicastLock = null
+        }
+    }
     override fun connected() = network.currentType() != NetworkType.NONE
     override fun mobile() = network.currentType() == NetworkType.CELLULAR
     override fun downloadDirectory(requested: String): File {

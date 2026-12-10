@@ -69,6 +69,7 @@ internal class DesktopDownloadEngine(
     private val media: MediaRepository,
     client: OkHttpClient,
     private val universal: UniversalExtractor?,
+    private val torrents: TorrentManager,
 ) : DownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).readTimeout(30, TimeUnit.SECONDS).build()
@@ -77,14 +78,18 @@ internal class DesktopDownloadEngine(
     private val scheduleLock = Mutex()
     private var started = false
 
-    override val speeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    private val torrentRouting = TorrentDownloadRouting(dao, torrents)
+    private val httpSpeeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    override val speeds = torrentAwareSpeeds(httpSpeeds, dao, torrents, scope)
 
     override fun start() {
         if (started) return
         started = true
+        scope.launch { torrents.start() }
         scope.launch {
             // Anything "running" when the app was closed is resumed.
-            dao.byStatus(listOf(DownloadStatus.RUNNING, DownloadStatus.MERGING, DownloadStatus.WAITING_NETWORK)).forEach {
+            dao.byStatus(listOf(DownloadStatus.RUNNING, DownloadStatus.MERGING, DownloadStatus.WAITING_NETWORK))
+                .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
                 dao.updateStatus(it.id, DownloadStatus.QUEUED)
             }
             reschedule()
@@ -147,8 +152,9 @@ internal class DesktopDownloadEngine(
     }
 
     override fun pause(id: Long) {
-        jobs.remove(id)?.cancel()
         scope.launch {
+            if (torrentRouting.pause(id)) return@launch
+            jobs.remove(id)?.cancel()
             dao.updateStatus(id, DownloadStatus.PAUSED)
             reschedule()
         }
@@ -156,6 +162,7 @@ internal class DesktopDownloadEngine(
 
     override fun resume(id: Long) {
         scope.launch {
+            if (torrentRouting.resume(id)) return@launch
             dao.updateStatus(id, DownloadStatus.QUEUED)
             reschedule()
         }
@@ -163,7 +170,10 @@ internal class DesktopDownloadEngine(
 
     override fun pauseAll() {
         scope.launch {
-            dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK)).forEach {
+            torrents.start()
+            torrents.pauseAll()
+            dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK))
+                .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
                 jobs.remove(it.id)?.cancel()
                 dao.updateStatus(it.id, DownloadStatus.PAUSED)
             }
@@ -172,13 +182,16 @@ internal class DesktopDownloadEngine(
 
     override fun resumeAll() {
         scope.launch {
-            dao.byStatus(listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED)).forEach { dao.updateStatus(it.id, DownloadStatus.QUEUED) }
+            dao.byStatus(listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED)).forEach {
+                if (!torrentRouting.resume(it.id)) dao.updateStatus(it.id, DownloadStatus.QUEUED)
+            }
             reschedule()
         }
     }
 
     override suspend fun remove(ids: List<Long>) {
         ids.forEach { id ->
+            if (torrentRouting.remove(id)) return@forEach
             jobs.remove(id)?.cancel()
             val e = dao.get(id) ?: return@forEach
             if (e.status != DownloadStatus.COMPLETED) {
@@ -197,6 +210,7 @@ internal class DesktopDownloadEngine(
                 val max = settings.current().maxTasksWifi.coerceIn(1, 8)
                 val now = System.currentTimeMillis()
                 for (e in dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.WAITING_NETWORK))) {
+                    if (TorrentDownloadStore.torrentId(e.pageUrl) != null) continue
                     if (jobs.size >= max) break
                     if (jobs.containsKey(e.id) || DownloadLater.waiting(e.startAfter, e.wifiOnly, onWifi = true, now = now)) continue
                     dao.updateStatus(e.id, DownloadStatus.RUNNING)
@@ -204,7 +218,7 @@ internal class DesktopDownloadEngine(
                     jobs[e.id] = job
                     job.invokeOnCompletion {
                         jobs.remove(e.id, job)
-                        speeds.update { it - e.id }
+                        httpSpeeds.update { it - e.id }
                         reschedule()
                     }
                 }
@@ -218,6 +232,7 @@ internal class DesktopDownloadEngine(
 
     private suspend fun runTask(id: Long) {
         val e = dao.get(id) ?: return
+        if (TorrentDownloadStore.torrentId(e.pageUrl) != null) return
         try {
             val target = File(e.filePath).apply { parentFile?.mkdirs() }
             val work = when {
@@ -263,7 +278,7 @@ internal class DesktopDownloadEngine(
                 while (isActive) {
                     delay(500)
                     val now = video.get() + audio.get()
-                    speeds.update { it + (e.id to ((now - last) * 2).coerceAtLeast(0)) }
+                    httpSpeeds.update { it + (e.id to ((now - last) * 2).coerceAtLeast(0)) }
                     last = now
                     dao.updateTransfer(e.id, video.get(), audio.get(), totals[0], totals[1])
                 }

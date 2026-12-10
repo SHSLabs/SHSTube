@@ -24,6 +24,8 @@ kotlin {
         implementation(libs.jump3r)
         implementation(libs.libtorrent4j.android.arm)
         implementation(libs.libtorrent4j.android.arm64)
+        implementation(libs.libtorrent4j.android.x86)
+        implementation(libs.libtorrent4j.android.x64)
         // Photo posts with music (TikTok, Instagram) are made into a video with their sound.
         implementation(libs.androidx.media3.transformer)
     }

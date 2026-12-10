@@ -80,6 +80,7 @@ internal class DownloadEngine(
     private val analytics: com.shslabs.shstube.core.analytics.Analytics,
     /** Site extractor used to refresh expired or unsavable links of non-YouTube pages; null where unavailable. */
     private val universal: UniversalExtractor?,
+    private val torrents: TorrentManager,
 ) : DownloadManager {
 
     // HTTP/1.1 only: each ranged chunk gets its own TCP connection instead of sharing one HTTP/2 connection,
@@ -105,16 +106,19 @@ internal class DownloadEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val scheduleLock = Mutex()
+    private val torrentRouting = TorrentDownloadRouting(dao, torrents)
     private val _speeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
-    override val speeds: StateFlow<Map<Long, Long>> = _speeds
+    override val speeds: StateFlow<Map<Long, Long>> = torrentAwareSpeeds(_speeds, dao, torrents, scope)
     @Volatile private var started = false
 
     override fun start() {
         if (started) return
         started = true
+        scope.launch { torrents.start() }
         scope.launch {
             // Anything "running" when the process died is resumed.
-            dao.byStatus(listOf(DownloadStatus.RUNNING, DownloadStatus.MERGING)).forEach {
+            dao.byStatus(listOf(DownloadStatus.RUNNING, DownloadStatus.MERGING))
+                .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
                 dao.updateStatus(it.id, DownloadStatus.QUEUED)
             }
             reschedule()
@@ -215,8 +219,9 @@ internal class DownloadEngine(
     }
 
     override fun pause(id: Long) {
-        jobs.remove(id)?.cancel()
         scope.launch {
+            if (torrentRouting.pause(id)) return@launch
+            jobs.remove(id)?.cancel()
             dao.updateStatus(id, DownloadStatus.PAUSED)
             reschedule()
         }
@@ -224,6 +229,7 @@ internal class DownloadEngine(
 
     override fun resume(id: Long) {
         scope.launch {
+            if (torrentRouting.resume(id)) return@launch
             dao.updateStatus(id, DownloadStatus.QUEUED)
             reschedule()
         }
@@ -231,7 +237,10 @@ internal class DownloadEngine(
 
     override fun pauseAll() {
         scope.launch {
-            dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK)).forEach {
+            torrents.start()
+            torrents.pauseAll()
+            dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK))
+                .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
                 jobs.remove(it.id)?.cancel()
                 dao.updateStatus(it.id, DownloadStatus.PAUSED)
             }
@@ -242,7 +251,7 @@ internal class DownloadEngine(
     override fun resumeAll() {
         scope.launch {
             dao.byStatus(listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED)).forEach {
-                dao.updateStatus(it.id, DownloadStatus.QUEUED)
+                if (!torrentRouting.resume(it.id)) dao.updateStatus(it.id, DownloadStatus.QUEUED)
             }
             reschedule()
         }
@@ -250,6 +259,7 @@ internal class DownloadEngine(
 
     override suspend fun remove(ids: List<Long>) {
         ids.forEach { id ->
+            if (torrentRouting.remove(id)) return@forEach
             jobs.remove(id)?.cancel()
             val e = dao.get(id) ?: return@forEach
             if (e.status != DownloadStatus.COMPLETED) {
@@ -268,7 +278,9 @@ internal class DownloadEngine(
                 val s = settings.current()
                 val net = network.currentType()
                 val active = dao.byStatus(listOf(DownloadStatus.RUNNING, DownloadStatus.MERGING))
+                    .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }
                 val queued = dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.WAITING_NETWORK))
+                    .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }
                 val blocked = net == NetworkType.NONE || (net == NetworkType.CELLULAR && !s.allowMobileData)
                 if (blocked) {
                     queued.filter { it.status == DownloadStatus.QUEUED }
@@ -311,6 +323,7 @@ internal class DownloadEngine(
 
     private suspend fun runTask(id: Long) {
         var entity = dao.get(id) ?: return
+        if (TorrentDownloadStore.torrentId(entity.pageUrl) != null) return
         // Tasks saved by older versions may have names over Android's 255-byte limit, or share a name with another
         // task: give them a short, unique one before (re)trying.
         File(entity.filePath).let { f ->

@@ -13,6 +13,10 @@ import java.util.Properties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,11 +26,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.libtorrent4j.AddTorrentParams
 import org.libtorrent4j.AlertListener
+import org.libtorrent4j.AnnounceEntry
 import org.libtorrent4j.BDecodeNode
 import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SessionParams
 import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
@@ -36,8 +43,11 @@ import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.alerts.AlertType
 import org.libtorrent4j.alerts.CacheFlushedAlert
 import org.libtorrent4j.alerts.SaveResumeDataAlert
+import org.libtorrent4j.alerts.TrackerErrorAlert
+import org.libtorrent4j.alerts.TrackerReplyAlert
 import org.libtorrent4j.swig.error_code
 import org.libtorrent4j.swig.libtorrent
+import org.libtorrent4j.swig.settings_pack
 
 /** All native controls and filesystem publication are serialized off the main thread. */
 internal class LibtorrentManager(
@@ -52,7 +62,12 @@ internal class LibtorrentManager(
     override val state: StateFlow<TorrentSession> = mutableState
     private var session: SessionManager? = null
     private var polling = false
-    private var ticks = 0
+    private var discoveryEnabled = false
+    private var lastMobile: Boolean? = null
+    private var lastCheckpoint = System.nanoTime()
+    private var lastSessionCheckpoint = System.nanoTime()
+    private val publicationSlots = kotlinx.coroutines.sync.Semaphore(1)
+    private val downloadStore = TorrentDownloadStore(downloads)
     private val entries = linkedMapOf<String, Transfer>()
 
     private class Transfer(val id: String, val handle: TorrentHandle, val directory: File, val properties: Properties) {
@@ -65,6 +80,13 @@ internal class LibtorrentManager(
         var flushing = false
         var flushed = false
         var error: String? = null
+        var admitted = false
+        var nativeFailure = false
+        var metadataValidated = false
+        var fallbackConsidered = false
+        var trackerError: String? = null
+        var lastAnnounce = 0L
+        var publication: Job? = null
     }
 
     override suspend fun start() = control {
@@ -111,16 +133,23 @@ internal class LibtorrentManager(
             saveProperties(transfer)
             transfer.handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
         }
+        session?.let { saveSession(it) }
         refresh()
     }
 
     override suspend fun resume(id: String) = control {
         entry(id).let { transfer ->
+            if (transfer.publication?.isActive == true) return@let
             transfer.error = null
+            transfer.nativeFailure = false
+            transfer.admitted = false
+            transfer.flushing = false
+            transfer.flushed = false
+            transfer.metadataValidated = false
             transfer.paused = false
             saveProperties(transfer)
             transfer.handle.unsetFlags(TorrentFlags.UPLOAD_MODE)
-            transfer.handle.resume()
+            // Admission in refresh owns resume, including the device/network torrent budget.
         }
         refresh()
     }
@@ -128,8 +157,10 @@ internal class LibtorrentManager(
     override suspend fun remove(id: String) = control {
         val transfer = entry(id)
         // Removing never deletes published files or lets a delayed resume alert recreate this entry.
+        transfer.publication?.cancel()
         session?.remove(transfer.handle)
         entries.remove(id)
+        downloadStore.remove(id)
         transfer.directory.deleteRecursively()
         File(platform.stagingDirectory, id).deleteRecursively()
         refresh()
@@ -142,17 +173,21 @@ internal class LibtorrentManager(
             saveProperties(transfer)
             transfer.handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
         }
+        session?.let { saveSession(it) }
         refresh()
     }
 
-    private fun ensureStarted() {
+    private suspend fun ensureStarted() {
         if (session?.isRunning == true) return
         platform.loadNativeLibrary()
         check(platform.stateDirectory.mkdirs() || platform.stateDirectory.isDirectory) { "Torrent storage is unavailable." }
         check(platform.stagingDirectory.mkdirs() || platform.stagingDirectory.isDirectory) { "Torrent storage is unavailable." }
         val engine = SessionManager()
         engine.addListener(object : AlertListener {
-            override fun types() = intArrayOf(AlertType.SAVE_RESUME_DATA.swig(), AlertType.CACHE_FLUSHED.swig())
+            override fun types() = intArrayOf(
+                AlertType.SAVE_RESUME_DATA.swig(), AlertType.CACHE_FLUSHED.swig(),
+                AlertType.TRACKER_ERROR.swig(), AlertType.TRACKER_REPLY.swig(),
+            )
             override fun alert(alert: Alert<*>) {
                 // Alert-backed JNI objects are only valid during this callback. Copy data before returning.
                 try {
@@ -168,6 +203,16 @@ internal class LibtorrentManager(
                             val id = alert.handle().infoHash().toHex()
                             scope.launch { lock.withLock { entries[id]?.flushed = true } }
                         }
+                        is TrackerErrorAlert -> {
+                            val id = alert.handle().infoHash().toHex()
+                            // Do not expose the URL: private tracker addresses can contain passkeys.
+                            val problem = "Tracker announce failed (${alert.error().value}). Native retry is scheduled."
+                            scope.launch { lock.withLock { entries[id]?.trackerError = problem } }
+                        }
+                        is TrackerReplyAlert -> {
+                            val id = alert.handle().infoHash().toHex()
+                            scope.launch { lock.withLock { entries[id]?.trackerError = null } }
+                        }
                     }
                 } catch (_: Exception) {
                     mutableState.update { it.copy(error = "Couldn't save torrent state. Pause and retry.") }
@@ -175,8 +220,27 @@ internal class LibtorrentManager(
             }
         })
         try {
-            engine.start()
+            val saved = File(platform.stateDirectory, "session")
+            val params = try {
+                if (saved.isFile && saved.length() in 1..MAX_TORRENT_BYTES.toLong()) SessionParams(saved) else SessionParams()
+            } catch (_: Exception) { SessionParams() }
+            // Restore DHT nodes, but never let old settings bypass current memory/discovery budgets.
+            val config = settings.current()
+            params.settings = TorrentPolicy.settings().apply {
+                downloadRateLimit((config.speedLimitKbps.toLong() * 1024).coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
+                setBoolean(settings_pack.bool_types.enable_dht.swigValue(), false)
+                setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), false)
+                setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), false)
+                setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), false)
+            }
+            // libtorrent 2.x removed the old cache_size setting. Use POSIX I/O (no mmap piece cache),
+            // bounded queued writes/peer buffers, and the OS-reclaimable page cache, not a fake 1.x knob.
+            params.setPosixDiskIO()
+            params.swig().flags = org.libtorrent4j.SessionHandle.PAUSED // start paused; refresh applies network policy.
+            engine.start(params)
             session = engine
+            discoveryEnabled = false
+            lastMobile = platform.mobile()
             platform.stateDirectory.listFiles()?.filter { it.isDirectory && HASH.matches(it.name) }?.forEach { directory ->
                 try {
                     val error = error_code()
@@ -202,6 +266,7 @@ internal class LibtorrentManager(
             }
         } catch (error: Throwable) {
             session = null
+            platform.setDiscoveryActive(false)
             engine.stop()
             throw error
         }
@@ -229,10 +294,13 @@ internal class LibtorrentManager(
         val stage = File(platform.stagingDirectory, id)
         check(stage.mkdirs() || stage.isDirectory) { "Torrent storage is unavailable." }
         params.savePath = stage.absolutePath
-        params.flags = params.flags.and_(TorrentFlags.AUTO_MANAGED.inv()).and_(TorrentFlags.PAUSED.inv())
-        if (properties.getProperty("paused").toBoolean() || properties.getProperty("published").toBoolean()) {
-            params.flags = params.flags.or_(TorrentFlags.PAUSED)
-        }
+        // Attach paused to avoid opening peers before network policy and admission are checked.
+        // Native private-torrent restrictions still take precedence over discovery flags.
+        params.flags = params.flags.and_(TorrentFlags.AUTO_MANAGED.inv())
+            .and_(TorrentFlags.DISABLE_DHT.inv()).and_(TorrentFlags.DISABLE_LSD.inv())
+            .and_(TorrentFlags.DISABLE_PEX.inv()).or_(TorrentFlags.PAUSED)
+        params.maxConnections = TorrentPolicy.TORRENT_CONNECTIONS
+        params.maxUploads = 4
         val error = error_code()
         val handle = TorrentHandle(checkNotNull(session).swig().add_torrent(params.swig(), error))
         check(error.value() == 0 && handle.isValid) { "The torrent engine couldn't add this transfer." }
@@ -243,24 +311,92 @@ internal class LibtorrentManager(
         val engine = session ?: return
         val config = settings.current()
         val offline = !platform.connected()
-        val blocked = offline || (!config.allowMobileData && platform.mobile())
-        if (blocked && !engine.isPaused) engine.pause()
-        if (!blocked && engine.isPaused) { engine.resume(); engine.reopenNetworkSockets() }
+        val mobile = platform.mobile()
+        val blocked = offline || (!config.allowMobileData && mobile)
+        val now = System.nanoTime() / 1_000_000
+        val limit = TorrentPolicy.activeLimit(if (mobile) config.maxTasksMobile else config.maxTasksWifi, mobile)
+        val admitted = entries.values.filter {
+            !it.paused && !it.published && !it.flushing && !it.nativeFailure && it.error == null
+        }.take(if (blocked) 0 else limit).map { it.id }.toSet()
+        val wasPaused = engine.isPaused
+        val networkChanged = lastMobile != null && lastMobile != mobile
+        lastMobile = mobile
+        if (blocked && !wasPaused) engine.pause()
+        val running = admitted.isNotEmpty()
+        platform.setDiscoveryActive(running)
+        // An idle session must not keep doing DHT/LSD/NAT discovery after all jobs finish or pause.
+        if (running != discoveryEnabled) {
+            if (discoveryEnabled) saveSession(engine) // Preserve routing nodes before stopping DHT.
+            engine.applySettings(org.libtorrent4j.SettingsPack().apply {
+                setBoolean(settings_pack.bool_types.enable_dht.swigValue(), running)
+                setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), running)
+                setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), running)
+                setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), running)
+            })
+            discoveryEnabled = running
+        }
+        if (!blocked && wasPaused) engine.resume()
+        if (!blocked && (wasPaused || networkChanged)) engine.reopenNetworkSockets()
         engine.downloadRateLimit((config.speedLimitKbps.toLong() * 1024).coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
         val items = entries.values.map { transfer ->
-            val status = transfer.handle.status(true)
+            val shouldRun = transfer.id in admitted
+            if (shouldRun && (!transfer.admitted || wasPaused || networkChanged)) {
+                transfer.handle.resume()
+                announce(transfer, now)
+            } else if (!shouldRun && transfer.admitted) {
+                transfer.handle.pause()
+            }
+            transfer.admitted = shouldRun
+            val status = transfer.handle.status(
+                TorrentHandle.QUERY_NAME.or_(TorrentHandle.QUERY_DISTRIBUTED_COPIES)
+                    .or_(TorrentHandle.QUERY_ACCURATE_DOWNLOAD_COUNTERS),
+            )
             val nativeError = status.errorCode().takeIf { it.isError }?.message
+            transfer.nativeFailure = nativeError != null
             if (status.hasMetadata() && !transfer.published && transfer.error == null && nativeError == null) {
                 try {
                     val info = transfer.handle.torrentFile()
-                    validateFiles(info, File(platform.stagingDirectory, transfer.id))
+                    if (!transfer.metadataValidated) {
+                        validateFiles(info, File(platform.stagingDirectory, transfer.id))
+                        transfer.metadataValidated = true
+                    }
+                    if (!transfer.fallbackConsidered) {
+                        transfer.fallbackConsidered = true
+                        if (TorrentPolicy.mayAddFallback(true, info.isPrivate, transfer.handle.trackers().isNotEmpty())) {
+                            TorrentPolicy.fallbackTrackers.forEachIndexed { index, url ->
+                                transfer.handle.addTracker(AnnounceEntry(url).apply { tier(index.toShort()) })
+                            }
+                            if (shouldRun) announce(transfer, now)
+                        }
+                    }
                     if (status.isFinished) {
                         if (!transfer.flushing) {
                             transfer.flushing = true
                             transfer.handle.pause()
                             transfer.handle.flushCache()
                         }
-                        if (transfer.flushed) publish(transfer, info)
+                        if (transfer.flushed && transfer.publication == null) {
+                            transfer.publication = scope.launch {
+                                try {
+                                    publicationSlots.withPermit { publish(transfer, info) }
+                                } catch (error: Exception) {
+                                    if (error is CancellationException) throw error
+                                    lock.withLock {
+                                        if (entries[transfer.id] === transfer) {
+                                            transfer.error = "Couldn't save torrent files. Check free space and tap Resume to retry."
+                                            transfer.flushing = false
+                                            transfer.flushed = false
+                                        }
+                                    }
+                                } finally {
+                                    withContext(NonCancellable) {
+                                        lock.withLock {
+                                            if (entries[transfer.id] === transfer) transfer.publication = null
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
@@ -275,6 +411,7 @@ internal class LibtorrentManager(
                 transfer.flushing -> TorrentPhase.SAVING
                 transfer.paused -> TorrentPhase.PAUSED
                 blocked -> TorrentPhase.WAITING_NETWORK
+                !shouldRun -> TorrentPhase.QUEUED
                 !status.hasMetadata() -> TorrentPhase.METADATA
                 status.state() == TorrentStatus.State.CHECKING_FILES || status.state() == TorrentStatus.State.CHECKING_RESUME_DATA -> TorrentPhase.CHECKING
                 else -> TorrentPhase.DOWNLOADING
@@ -283,60 +420,111 @@ internal class LibtorrentManager(
                 id = transfer.id, name = status.name().ifBlank { "Magnet ${transfer.id.take(12)}" },
                 progress = status.progress().coerceIn(0f, 1f), downloadedBytes = status.totalWantedDone(),
                 totalBytes = if (status.hasMetadata()) status.totalWanted() else -1,
-                downloadBytesPerSecond = if (blocked || transfer.paused) 0 else status.downloadRate().toLong(),
-                uploadBytesPerSecond = if (blocked || transfer.paused) 0 else status.uploadRate().toLong(),
-                phase = phase, error = problem,
+                downloadBytesPerSecond = if (!shouldRun || transfer.flushing || transfer.published) 0 else status.downloadRate().toLong(),
+                uploadBytesPerSecond = if (!shouldRun || transfer.flushing || transfer.published) 0 else status.uploadRate().toLong(),
+                phase = phase, error = problem, peers = status.numPeers(), seeds = status.numSeeds(),
+                availability = status.distributedCopies(), trackerError = transfer.trackerError,
             )
         }
-        val active = entries.values.any { !it.paused && !it.published && it.error == null }
+        val active = entries.values.any { !it.paused && !it.published && !it.nativeFailure && it.error == null }
         platform.keepAlive(active)
-        mutableState.update { it.copy(torrents = items, starting = false, offline = offline) }
-        if (++ticks % 15 == 0) entries.values.filterNot { it.published }.forEach {
-            it.handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
+        downloadStore.sync(items)
+        engine.postSessionStats()
+        mutableState.update { it.copy(
+            torrents = items, starting = false, offline = offline,
+            dhtNodes = engine.dhtNodes(), listenEndpoints = engine.listenEndpoints().toList(),
+        ) }
+        if (now - lastCheckpoint / 1_000_000 >= TorrentPolicy.CHECKPOINT_MILLIS) {
+            entries.values.filter { it.admitted && !it.published && it.handle.needSaveResumeData() }.forEach {
+                it.handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.ONLY_IF_MODIFIED))
+            }
+            lastCheckpoint = System.nanoTime()
+        }
+        if (discoveryEnabled && now - lastSessionCheckpoint / 1_000_000 >= TorrentPolicy.SESSION_CHECKPOINT_MILLIS) {
+            saveSession(engine)
         }
     }
 
+    private fun announce(transfer: Transfer, now: Long) {
+        // Only on admission/reconnect/resume. Do not ignore tracker minimum intervals or poll announces.
+        if (transfer.lastAnnounce != 0L && now - transfer.lastAnnounce < TorrentPolicy.REANNOUNCE_MILLIS) return
+        transfer.handle.forceReannounce()
+        transfer.handle.forceDHTAnnounce()
+        transfer.handle.forceLSDAnnounce()
+        transfer.lastAnnounce = now
+    }
+
+    private fun saveSession(engine: SessionManager) {
+        if (!discoveryEnabled) return // Never replace a saved routing table with an idle/empty DHT.
+        engine.saveState()?.let { atomicWrite(File(platform.stateDirectory, "session"), it) }
+        lastSessionCheckpoint = System.nanoTime()
+    }
+
+    /** Copy I/O runs outside the control mutex; only publication commits take the mutex. */
     private suspend fun publish(transfer: Transfer, info: TorrentInfo) {
         val root = File(platform.stagingDirectory, transfer.id)
         val target = File(transfer.properties.getProperty("destination")
             ?: File(platform.downloadDirectory(settings.current().downloadDir), "Torrents/${transfer.id}").absolutePath)
         val files = info.files()
         for (index in 0 until files.numFiles()) {
+            currentCoroutineContext().ensureActive()
             if (files.padFileAt(index)) continue
             val source = safeFile(root, files.filePath(index))
             check(source.isFile && source.length() == files.fileSize(index)) { "Incomplete torrent file." }
             val output = safeFile(target, files.filePath(index))
             check(output.parentFile?.mkdirs() == true || output.parentFile?.isDirectory == true)
-            // Atomic rename hides partially copied files from startup folder import and gallery scans.
             val key = "file.$index"
-            if (transfer.properties.getProperty(key) == null) {
-                check(!output.exists()) { "A different file already exists at the destination." }
-                val temporary = File(output.parentFile, ".${output.name}.torrent-part")
-                source.inputStream().use { input -> FileOutputStream(temporary).use { out -> input.copyTo(out); out.fd.sync() } }
-                check(temporary.renameTo(output)) { "Couldn't publish torrent file." }
-                transfer.properties.setProperty(key, output.absolutePath)
-                saveProperties(transfer)
+            val committed = lock.withLock { transfer.properties.getProperty(key) != null }
+            if (!committed) {
+                // A unique hidden temporary prevents remove/re-add from racing an old copy worker.
+                val temporary = File.createTempFile(".${output.name.take(40)}.", ".torrent-part", output.parentFile)
+                try {
+                    source.inputStream().use { input -> FileOutputStream(temporary).use { out ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                        }
+                        out.fd.sync()
+                    } }
+                    lock.withLock {
+                        check(entries[transfer.id] === transfer) { "Torrent removed." }
+                        currentCoroutineContext().ensureActive()
+                        check(!output.exists()) { "A different file already exists at the destination." }
+                        check(temporary.renameTo(output)) { "Couldn't publish torrent file." }
+                        transfer.properties.setProperty(key, output.absolutePath)
+                        saveProperties(transfer)
+                    }
+                } finally { temporary.delete() }
             }
             val mime = URLConnection.guessContentTypeFromName(output.name) ?: when (output.extension.lowercase()) {
                 "mkv" -> "video/x-matroska"; "webm" -> "video/webm"; "mp3" -> "audio/mpeg"
                 "m4a" -> "audio/mp4"; "flac" -> "audio/flac"; "opus" -> "audio/ogg"
                 else -> "application/octet-stream"
             }
-            // Existing library import may have registered the same completed file after a process restart.
-            if (downloads.countWithPath(output.absolutePath) == 0) {
-                library.addLocalFile(DownloadTask(
-                    title = output.nameWithoutExtension, pageUrl = null, sourceHost = null, thumbnail = null,
-                    url = output.toURI().toString(), audioUrl = null, filePath = output.absolutePath,
-                    mimeType = mime, type = ContentType.fromMime(mime), quality = null,
-                    totalBytes = output.length(), downloadedBytes = output.length(), status = DownloadStatus.COMPLETED,
-                    completedAt = System.currentTimeMillis(),
-                ))
+            lock.withLock {
+                check(entries[transfer.id] === transfer) { "Torrent removed." }
+                // Restart/import may have already registered this completed file.
+                if (downloads.countWithPath(output.absolutePath) == 0) {
+                    library.addLocalFile(DownloadTask(
+                        title = output.nameWithoutExtension, pageUrl = null, sourceHost = "torrent", thumbnail = null,
+                        url = output.toURI().toString(), audioUrl = null, filePath = output.absolutePath,
+                        mimeType = mime, type = ContentType.fromMime(mime), quality = null,
+                        totalBytes = output.length(), downloadedBytes = output.length(), status = DownloadStatus.COMPLETED,
+                        completedAt = System.currentTimeMillis(),
+                    ))
+                }
             }
             platform.scan(output, mime)
         }
-        transfer.published = true
-        saveProperties(transfer)
-        transfer.handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
+        lock.withLock {
+            check(entries[transfer.id] === transfer) { "Torrent removed." }
+            transfer.published = true
+            saveProperties(transfer)
+            transfer.handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
+        }
     }
 
     private fun validateFiles(info: TorrentInfo, root: File) {

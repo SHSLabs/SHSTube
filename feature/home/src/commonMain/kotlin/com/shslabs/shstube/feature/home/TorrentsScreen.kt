@@ -142,6 +142,7 @@ private fun TorrentRow(transfer: TorrentTransfer, onPause: () -> Unit, onResume:
     ) {
         Text(transfer.name, style = MaterialTheme.typography.titleSmall)
         val phase = when (transfer.phase) {
+            TorrentPhase.QUEUED -> "Queued"
             TorrentPhase.METADATA -> "Finding torrent metadata"
             TorrentPhase.CHECKING -> "Checking downloaded pieces"
             TorrentPhase.DOWNLOADING -> "Downloading"

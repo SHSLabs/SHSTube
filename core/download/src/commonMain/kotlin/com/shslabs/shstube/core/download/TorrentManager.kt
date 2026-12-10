@@ -2,7 +2,7 @@ package com.shslabs.shstube.core.download
 
 import kotlinx.coroutines.flow.StateFlow
 
-/** Torrent transfers are separate from the HTTP queue; only published files enter the library. */
+/** Torrent transfers have separate admission; active aggregates and published files share Downloads. */
 interface TorrentManager {
     val state: StateFlow<TorrentSession>
     suspend fun start()
@@ -20,6 +20,8 @@ data class TorrentSession(
     val starting: Boolean = true,
     val offline: Boolean = false,
     val error: String? = null,
+    val dhtNodes: Long = 0,
+    val listenEndpoints: List<String> = emptyList(),
 )
 
 data class TorrentTransfer(
@@ -32,15 +34,21 @@ data class TorrentTransfer(
     val uploadBytesPerSecond: Long,
     val phase: TorrentPhase,
     val error: String? = null,
+    val peers: Int = 0,
+    val seeds: Int = 0,
+    val availability: Float = 0f,
+    val trackerError: String? = null,
 )
 
-enum class TorrentPhase { METADATA, CHECKING, DOWNLOADING, PAUSED, WAITING_NETWORK, SAVING, COMPLETED, ERROR }
+enum class TorrentPhase { QUEUED, METADATA, CHECKING, DOWNLOADING, PAUSED, WAITING_NETWORK, SAVING, COMPLETED, ERROR }
 
 /** Bound to Android storage/network/service APIs and desktop filesystem APIs, never to a screen. */
 internal interface TorrentPlatform {
     val stateDirectory: java.io.File
     val stagingDirectory: java.io.File
     fun loadNativeLibrary()
+    /** Desktop needs no multicast lock; Android releases it when discovery becomes idle. */
+    fun setDiscoveryActive(active: Boolean) = Unit
     fun connected(): Boolean
     fun mobile(): Boolean
     fun downloadDirectory(requested: String): java.io.File
