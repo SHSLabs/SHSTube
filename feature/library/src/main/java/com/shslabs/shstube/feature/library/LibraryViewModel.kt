@@ -10,6 +10,7 @@ import com.shslabs.shstube.core.media.PlayerController
 import com.shslabs.shstube.core.model.ContentType
 import com.shslabs.shstube.core.model.DownloadStatus
 import com.shslabs.shstube.core.model.DownloadTask
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,17 +26,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-
-enum class LibraryFilter(val label: String) {
-    ALL("All"), PICTURE("Photos"), VIDEO("Videos"), MUSIC("Audio");
-
-    fun matches(task: DownloadTask): Boolean = when (this) {
-        ALL -> true
-        PICTURE -> task.type == ContentType.IMAGE
-        VIDEO -> task.type == ContentType.VIDEO
-        MUSIC -> task.type == ContentType.AUDIO
-    }
-}
 
 data class LibraryUi(
     val active: List<DownloadTask> = emptyList(),
@@ -104,27 +94,51 @@ class LibraryViewModel(
     }
 
     /** Opens images in the gallery viewer; downloaded video/audio play from their file. */
-    fun open(task: DownloadTask, onMedia: (Long) -> Unit, onFallback: () -> Unit) = viewModelScope.launch {
-        if (task.type != ContentType.IMAGE) {
-            play(task)
-            onFallback()
-            return@launch
-        }
-
-        val id = gallery.mediaIdFor(task.filePath)
-        gallery.load(force = true)
-        // Wait for the scanned image or its Room-backed fallback before navigating to the photo viewer.
-        val loaded = withTimeoutOrNull(8_000) {
-            gallery.library.filterNotNull().first { lib ->
-                lib.complete && lib.items.any { it.path == task.filePath && (id == null || it.id == id) }
+    fun open(
+        task: DownloadTask,
+        onMedia: (Long) -> Unit,
+        onFallback: () -> Unit,
+        onUnavailable: () -> Unit = {},
+    ) = viewModelScope.launch {
+        try {
+            if (!withContext(Dispatchers.IO) { File(task.filePath).isFile }) {
+                recheckFiles()
+                onUnavailable()
+                return@launch
             }
+            if (task.type != ContentType.IMAGE) {
+                play(task)
+                onFallback()
+                return@launch
+            }
+
+            gallery.mediaIdFor(task.filePath)
+            gallery.load(force = true)
+            // The path also matches the Room-backed fallback when MediaStore cannot index app-private files.
+            val loaded = withTimeoutOrNull(8_000) {
+                gallery.library.filterNotNull().first { lib ->
+                    lib.complete && lib.items.any { it.path == task.filePath }
+                }
+            }
+            val image = loaded?.items?.firstOrNull { it.path == task.filePath }
+            if (image != null) onMedia(image.id) else onUnavailable()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            onUnavailable()
         }
-        loaded?.items?.firstOrNull { it.path == task.filePath }?.let { onMedia(it.id) }
     }
 
     /** Re-adds files already sitting in the download folder (after a reinstall or when copied in). */
     fun importExisting(done: (Int) -> Unit) = viewModelScope.launch {
-        done(library.importFolder(settings.current().downloadDir))
+        val count = try {
+            library.importFolder(settings.current().downloadDir)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            -1
+        }
+        done(count)
     }
 
     fun delete(ids: List<Long>) = viewModelScope.launch { downloads.remove(ids) }

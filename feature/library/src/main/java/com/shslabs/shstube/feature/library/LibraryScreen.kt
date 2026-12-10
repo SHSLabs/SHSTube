@@ -1,15 +1,16 @@
 package com.shslabs.shstube.feature.library
 
-import com.shslabs.shstube.core.ui.readableWidth
-import com.shslabs.shstube.core.designsystem.LocalBottomBarHeight
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,15 +31,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -55,19 +58,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.shslabs.shstube.core.common.Format
-import com.shslabs.shstube.core.designsystem.IconTile
-import com.shslabs.shstube.core.designsystem.LocalQtExtras
-import com.shslabs.shstube.core.designsystem.QtColors
-import com.shslabs.shstube.core.designsystem.QtIconButton
+import com.shslabs.shstube.core.common.Permissions
+import com.shslabs.shstube.core.designsystem.LocalBottomBarHeight
 import com.shslabs.shstube.core.designsystem.MonoTextStyle
+import com.shslabs.shstube.core.designsystem.MotionTokens
+import com.shslabs.shstube.core.designsystem.QtDepth
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
-import com.shslabs.shstube.core.designsystem.pressable
 import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.model.ContentType
 import com.shslabs.shstube.core.model.DownloadStatus
@@ -75,9 +78,11 @@ import com.shslabs.shstube.core.model.DownloadTask
 import com.shslabs.shstube.core.ui.ConfirmDialog
 import com.shslabs.shstube.core.ui.EmptyBox
 import com.shslabs.shstube.core.ui.TextInputDialog
+import com.shslabs.shstube.core.ui.readableWidth
 import org.koin.compose.viewmodel.koinViewModel
 import java.io.File
 
+/** The bottom Downloads destination uses the same records and actions as feature downloads. */
 @Composable
 fun LibraryScreen(
     onOpenDownloading: () -> Unit,
@@ -94,143 +99,178 @@ fun LibraryScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
     val speeds by vm.speeds.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val space = MaterialTheme.spacing
     var selection by remember { mutableStateOf<Set<Long>?>(null) }
     var searching by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<DownloadTask?>(null) }
     var renameFor by remember { mutableStateOf<DownloadTask?>(null) }
     var confirmDelete by remember { mutableStateOf<List<Long>?>(null) }
 
-    // Re-import files from the download folder; needs media read access after a reinstall (Android 11+).
+    val open: (DownloadTask) -> Unit = { task ->
+        if (task.type == ContentType.OTHER) FileActions.openWith(context, task)
+        else vm.open(
+            task, if (task.type == ContentType.IMAGE) onOpenImage else onOpenMedia, onOpenPlayer,
+            onUnavailable = { Toast.makeText(context, "Couldn't open this file", Toast.LENGTH_SHORT).show() },
+        )
+    }
+    // Re-import files after a reinstall without changing existing download records or their source.
     val scan = {
         vm.importExisting { n ->
-            Toast.makeText(context, if (n > 0) "Found $n files" else "No downloaded files found", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context, when {
+                    n < 0 -> "Couldn't read the download folder"
+                    n > 0 -> "Found $n files"
+                    else -> "No downloaded files found"
+                }, Toast.LENGTH_SHORT,
+            ).show()
         }
     }
-    val mediaLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
-    ) { scan() }
-
-    // Files deleted by another app while QuickTube was away drop out of the list.
-    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { vm.recheckFiles(); onPauseOrDispose { } }
-
+    val mediaLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { scan() }
+    LifecycleResumeEffect(Unit) { vm.recheckFiles(); onPauseOrDispose { } }
     BackHandler(selection != null || searching) { selection = null; searching = false; vm.query.value = "" }
 
-    Column(modifier.fillMaxSize().statusBarsPadding()) {
+    Column(modifier.fillMaxSize().statusBarsPadding().readableWidth()) {
         val sel = selection
         AnimatedContent(
             when { sel != null -> 1; searching -> 2; else -> 0 },
-            transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "header",
+            transitionSpec = {
+                fadeIn(tween(MotionTokens.Short2, easing = MotionTokens.Easing)) togetherWith
+                    fadeOut(tween(MotionTokens.Short2, easing = MotionTokens.Easing))
+            }, label = "download header",
         ) { mode ->
             when (mode) {
-                1 -> Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val s = selection.orEmpty()
-                    QtIconButton(QtIcons.Close, "Close", { selection = null })
-                    Text("${s.size} selected", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = 6.dp))
-                    QtIconButton(QtIcons.SelectAll, "Select all", { selection = if (s.size == ui.done.size) emptySet() else ui.done.map { it.id }.toSet() })
-                    QtIconButton(QtIcons.Share, "Share", { FileActions.share(context, ui.done.filter { it.id in s }) }, enabled = s.isNotEmpty())
-                    QtIconButton(QtIcons.Lock, "Vault", {
-                        vm.toVault(s.toList()); selection = null
-                        Toast.makeText(context, "Moved to vault", Toast.LENGTH_SHORT).show()
-                    }, enabled = s.isNotEmpty())
-                    QtIconButton(QtIcons.Delete, "Delete", { confirmDelete = s.toList() }, enabled = s.isNotEmpty(), tint = MaterialTheme.colorScheme.error)
-                }
-                2 -> {
-                    val q by vm.query.collectAsStateWithLifecycle()
-                    Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        QtIconButton(QtIcons.ArrowBack, "Back", { searching = false; vm.query.value = "" })
-                        TextField(
-                            q, { vm.query.value = it }, Modifier.weight(1f).padding(end = 8.dp), placeholder = { Text("Search downloads") }, singleLine = true,
-                            leadingIcon = { Icon(QtIcons.Search, null, Modifier.size(20.dp)) },
-                            colors = TextFieldDefaults.colors(
-                                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            ),
-                            shape = RoundedCornerShape(50),
-                        )
+                1 -> Column {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = space.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LibraryAction(QtIcons.Close, "Cancel selection", { selection = null })
+                        Text("${selection.orEmpty().size} selected", style = MaterialTheme.typography.titleLarge)
+                    }
+                    LazyRow(contentPadding = PaddingValues(horizontal = space.sm)) {
+                        item {
+                            val selected = selection.orEmpty()
+                            Row {
+                                LibraryAction(QtIcons.SelectAll, "Select all downloads", {
+                                    selection = if (selected.size == ui.done.size) emptySet() else ui.done.map { it.id }.toSet()
+                                })
+                                LibraryAction(QtIcons.Share, "Share selected downloads", {
+                                    FileActions.share(context, ui.done.filter { it.id in selected })
+                                }, enabled = selected.isNotEmpty())
+                                LibraryAction(QtIcons.Lock, "Move selected downloads to vault", {
+                                    vm.toVault(selected.toList()); selection = null
+                                    Toast.makeText(context, "Moved to vault", Toast.LENGTH_SHORT).show()
+                                }, enabled = selected.isNotEmpty())
+                                LibraryAction(QtIcons.Delete, "Delete selected downloads", {
+                                    confirmDelete = selected.toList()
+                                }, enabled = selected.isNotEmpty(), tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
-                else -> Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 22.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Downloads", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                    QtIconButton(QtIcons.BookmarkBorder, "Watch later", onOpenSaved)
-                    QtIconButton(QtIcons.Search, "Search", { searching = true })
-                    QtIconButton(QtIcons.Checklist, "Select", { selection = emptySet() })
+                2 -> Row(
+                    Modifier.fillMaxWidth().padding(horizontal = space.sm, vertical = space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LibraryAction(QtIcons.ArrowBack, "Close search", { searching = false; vm.query.value = "" })
+                    TextField(
+                        ui.query, { vm.query.value = it }, Modifier.weight(1f),
+                        label = { Text("Search downloads") }, singleLine = true,
+                        colors = TextFieldDefaults.colors(
+                            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ),
+                        shape = MaterialTheme.shapes.medium,
+                    )
+                }
+                else -> Column {
+                    Text(
+                        "Downloads", style = MaterialTheme.typography.headlineMedium,
+                        modifier = Modifier.padding(start = space.lg, top = space.md).semantics { heading() },
+                    )
+                    Row(Modifier.fillMaxWidth().padding(horizontal = space.sm)) {
+                        LibraryAction(QtIcons.BookmarkBorder, "Watch later", onOpenSaved)
+                        Spacer(Modifier.weight(1f))
+                        LibraryAction(QtIcons.Search, "Search downloads", { searching = true })
+                        LibraryAction(QtIcons.Checklist, "Select downloads", { selection = emptySet() }, enabled = ui.done.isNotEmpty())
+                    }
                 }
             }
         }
-
-        LazyColumn(Modifier.weight(1f).readableWidth(900.dp), contentPadding = PaddingValues(bottom = 16.dp + LocalBottomBarHeight.current)) {
-            if (ui.active.isNotEmpty() && sel == null && !searching) item {
+        LazyColumn(
+            Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = space.lg + LocalBottomBarHeight.current),
+        ) {
+            if (ui.active.isNotEmpty() && sel == null && !searching) item(key = "active") {
                 ActiveCard(ui.active.first(), ui.active.size, speeds[ui.active.first().id] ?: 0, onOpenDownloading)
             }
-            if (sel == null) item {
+            if (sel == null) item(key = "categories") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.lg, vertical = MaterialTheme.spacing.sm),
-                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+                    contentPadding = PaddingValues(horizontal = space.lg, vertical = space.sm),
+                    horizontalArrangement = Arrangement.spacedBy(space.sm),
                 ) {
-                    items(LibraryFilter.entries) { f ->
+                    items(LibraryFilter.entries, key = { it.name }) { filter ->
                         FilterChip(
-                            selected = ui.filter == f,
-                            onClick = { vm.filter.value = f },
-                            modifier = Modifier.heightIn(min = MaterialTheme.spacing.xxxxxl),
+                            selected = ui.filter == filter,
+                            onClick = { vm.filter.value = filter },
+                            modifier = Modifier.heightIn(min = space.xxxxxl),
                             shape = MaterialTheme.shapes.medium,
                             label = {
-                                Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
-                                    Text(f.label)
-                                    Text("${ui.counts[f] ?: 0}", style = MonoTextStyle)
+                                Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
+                                    Text(filter.label)
+                                    Text("${ui.counts[filter] ?: 0}", style = MonoTextStyle)
                                 }
                             },
                         )
                     }
                 }
             }
-            if (!ui.loaded) item {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg))
+            if (!ui.loaded) item(key = "loading") {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(space.lg))
             }
-            if (ui.loaded && ui.done.isEmpty()) item {
+            if (ui.loaded && ui.done.isEmpty()) item(key = "empty") {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     EmptyBox(
-                        if (ui.query.isNotBlank()) "No matches" else "No downloads yet",
-                        if (ui.query.isNotBlank()) "Try another name" else "Downloaded photos, videos and audio appear here",
-                        Modifier.fillMaxWidth().padding(top = 48.dp), QtIcons.VideoLibrary,
+                        when {
+                            ui.query.isNotBlank() -> "No matches"
+                            ui.filter == LibraryFilter.ALL -> "No downloads yet"
+                            else -> "No ${ui.filter.label.lowercase()} downloads"
+                        },
+                        if (ui.query.isNotBlank()) "Try another name" else "Downloaded files from all sources appear here",
+                        Modifier.fillMaxWidth().padding(top = space.xxxxxl), QtIcons.Download,
                     )
-                    if (ui.query.isBlank() && ui.filter == LibraryFilter.ALL) com.shslabs.shstube.core.designsystem.PillButton(
-                        "Find my downloads", onClick = {
-                            if (com.shslabs.shstube.core.common.Permissions.mediaUsable(context)) scan()
-                            else mediaLauncher.launch(com.shslabs.shstube.core.common.Permissions.mediaRead)
-                        }, icon = QtIcons.Search, secondary = true,
-                    )
+                    if (ui.query.isBlank() && ui.filter == LibraryFilter.ALL) TextButton(
+                        onClick = {
+                            if (Permissions.mediaUsable(context)) scan() else mediaLauncher.launch(Permissions.mediaRead)
+                        },
+                        modifier = Modifier.heightIn(min = space.xxxxxl), shape = MaterialTheme.shapes.medium,
+                    ) { Text("Find my downloads") }
                 }
             }
-            if (ui.done.isNotEmpty()) item {
+            if (ui.done.isNotEmpty()) item(key = "count") {
                 Text(
                     "${ui.done.size} file${if (ui.done.size == 1) "" else "s"} · ${Format.bytes(ui.done.sumOf { it.totalBytes.coerceAtLeast(0) })}",
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 22.dp, top = 6.dp, bottom = 4.dp),
+                    style = MonoTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = space.lg, vertical = space.sm),
                 )
             }
             items(ui.done, key = { it.id }) { task ->
-                Box(Modifier.animateItem()) { DoneRow(
-                    task,
-                    watched = ui.watched[task.filePath],
-                    selected = sel?.contains(task.id),
+                DoneRow(
+                    task, watched = ui.watched[task.filePath], selected = sel?.contains(task.id),
                     onClick = {
                         if (sel != null) selection = if (task.id in sel) sel - task.id else sel + task.id
-                        else if (task.type == ContentType.VIDEO || task.type == ContentType.AUDIO || task.type == ContentType.IMAGE) {
-                            vm.open(task, if (task.type == ContentType.IMAGE) onOpenImage else onOpenMedia, onOpenPlayer)
-                        }
-                        else FileActions.openWith(context, task)
+                        else open(task)
                     },
                     onLongClick = { if (sel == null) selection = setOf(task.id) },
                     onMore = { menuFor = task },
-                ) }
+                )
             }
         }
     }
-
     menuFor?.let { task ->
         ItemMenu(
-            task,
-            onDismiss = { menuFor = null },
+            task, onDismiss = { menuFor = null }, onOpen = { open(task) },
             onVault = { vm.toVault(listOf(task.id)); Toast.makeText(context, "Moved to vault", Toast.LENGTH_SHORT).show() },
             onConvert = {
                 Toast.makeText(context, "Converting…", Toast.LENGTH_SHORT).show()
@@ -239,8 +279,7 @@ fun LibraryScreen(
             onListen = { vm.play(task, audioOnly = true); onOpenPlayer() },
             onShare = { FileActions.share(context, listOf(task)) },
             onOpenWith = { FileActions.openWith(context, task) },
-            onRename = { renameFor = task },
-            onDelete = { confirmDelete = listOf(task.id) },
+            onRename = { renameFor = task }, onDelete = { confirmDelete = listOf(task.id) },
             onSource = { task.pageUrl?.let(onOpenSource) },
         )
     }
@@ -252,69 +291,59 @@ fun LibraryScreen(
     confirmDelete?.let { ids ->
         ConfirmDialog(
             "Delete ${if (ids.size > 1) "${ids.size} files" else "file"}?",
-            "Deleted files stay in the recycle bin for 30 days.",
-            "Delete",
-            onConfirm = { vm.delete(ids); selection = null },
-            onDismiss = { confirmDelete = null },
+            "Deleted files stay in the recycle bin for 30 days.", "Delete",
+            onConfirm = { vm.delete(ids); selection = null }, onDismiss = { confirmDelete = null },
         )
     }
 }
 
-/** Thin progress bar with the brand gradient. */
+/** Retains the shared progress API; the indicator uses semantic theme colors, not a gradient. */
 @Composable
 fun GradientProgress(progress: Float, modifier: Modifier = Modifier, indeterminate: Boolean = false) {
-    val brand = LocalQtExtras.current.brand
-    Box(modifier.height(6.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
-        if (!indeterminate) Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).clip(RoundedCornerShape(50)).background(brand))
-        else Box(Modifier.fillMaxSize().clip(RoundedCornerShape(50)).background(brand.let { it }).then(Modifier))
-    }
+    if (indeterminate) LinearProgressIndicator(modifier = modifier.fillMaxWidth())
+    else LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = modifier.fillMaxWidth())
 }
 
 @Composable
 private fun ActiveCard(task: DownloadTask, count: Int, speed: Long, onClick: () -> Unit) {
-    Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
-            .pressable(scaleDown = 0.98f, onClick = onClick).padding(14.dp),
+    val space = MaterialTheme.spacing
+    OutlinedCard(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = space.lg, vertical = space.sm),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(QtDepth.Border, MaterialTheme.colorScheme.outline),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.outlinedCardElevation(defaultElevation = QtDepth.Elevation),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Downloading", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)).padding(horizontal = 10.dp, vertical = 3.dp)) {
-                Text("$count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.sm)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Downloading ($count)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Icon(QtIcons.ChevronRight, "View active downloads", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Icon(QtIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            FileThumb(task, Modifier.width(96.dp).aspectRatio(16f / 9f))
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(task.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                DownloadSourceBadge(task, Modifier.padding(top = MaterialTheme.spacing.xs))
-                GradientProgress(task.progress, Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                Row {
-                    Text(statusText(task, speed), style = MaterialTheme.typography.labelSmall,
-                        color = if (task.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f), maxLines = 1)
-                    Text("${(task.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                }
-            }
+            Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            DownloadSourceBadge(task)
+            GradientProgress(task.progress, indeterminate = task.status == DownloadStatus.MERGING || task.totalBytes <= 0)
+            Text(
+                statusText(task, speed), style = MonoTextStyle,
+                color = if (task.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
 
-/** "1.0 / 5.7 GB" (one unit when both share it) so the status line fits small screens. */
+/** One size unit when transferred and total bytes share it, so the status fits small screens. */
 private fun compactProgress(done: Long, total: Long?): String {
-    val d = Format.bytes(done)
-    if (total == null) return d
-    val t = Format.bytes(total)
-    val du = d.substringAfterLast(' ')
-    return if (du == t.substringAfterLast(' ')) d.substringBeforeLast(' ') + " / " + t else "$d / $t"
+    val downloaded = Format.bytes(done)
+    if (total == null) return downloaded
+    val size = Format.bytes(total)
+    return if (downloaded.substringAfterLast(' ') == size.substringAfterLast(' ')) {
+        downloaded.substringBeforeLast(' ') + " / " + size
+    } else "$downloaded / $size"
 }
 
 fun statusText(task: DownloadTask, speed: Long): String = when (task.status) {
     DownloadStatus.RUNNING -> Format.speed(speed) + " · " +
         compactProgress(task.downloadedBytes + task.audioDownloadedBytes, task.totalBytes.takeIf { it > 0 }?.plus(task.audioTotalBytes.coerceAtLeast(0)))
-    // "Download later" ones say when.
     DownloadStatus.QUEUED -> when {
         task.startAfter > System.currentTimeMillis() -> "Scheduled · " +
             java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(task.startAfter)) + if (task.wifiOnly) " on Wi-Fi" else ""
@@ -334,7 +363,11 @@ fun statusText(task: DownloadTask, speed: Long): String = when (task.status) {
 
 @Composable
 fun FileThumb(task: DownloadTask, modifier: Modifier) {
-    Box(modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+    val space = MaterialTheme.spacing
+    Box(
+        modifier.clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        contentAlignment = Alignment.Center,
+    ) {
         val file = File(task.filePath)
         val model: Any? = when {
             task.type == ContentType.IMAGE && file.exists() -> file
@@ -342,57 +375,55 @@ fun FileThumb(task: DownloadTask, modifier: Modifier) {
             task.type == ContentType.VIDEO && file.exists() -> file
             else -> null
         }
-        Icon(if (task.type == ContentType.AUDIO) QtIcons.MusicNote else QtIcons.PlayCircle, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (model != null) AsyncImage(model, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        if (task.type == ContentType.AUDIO && model != null) Box(
-            Modifier.align(Alignment.BottomStart).padding(5.dp).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)),
-            contentAlignment = Alignment.Center,
-        ) { Icon(QtIcons.MusicNote, null, tint = Color.White, modifier = Modifier.size(13.dp)) }
-        if (task.durationSec > 0 && task.type == ContentType.VIDEO) Text(
-            Format.duration(task.durationSec), color = Color.White, style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(5.dp))
-                .background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 5.dp, vertical = 1.dp),
+        Icon(
+            when (task.type) {
+                ContentType.IMAGE -> QtIcons.Image
+                ContentType.AUDIO -> QtIcons.MusicNote
+                ContentType.VIDEO -> QtIcons.PlayCircle
+                ContentType.OTHER -> QtIcons.Folder
+            },
+            null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (model != null) AsyncImage(model, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        if (task.durationSec > 0 && task.type == ContentType.VIDEO) Surface(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(space.xs), shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = QtDepth.Elevation, shadowElevation = QtDepth.Elevation,
+        ) {
+            Text(Format.duration(task.durationSec), style = MonoTextStyle, modifier = Modifier.padding(space.xs))
+        }
     }
 }
 
 @Composable
 private fun DoneRow(task: DownloadTask, watched: Float?, selected: Boolean?, onClick: () -> Unit, onLongClick: () -> Unit, onMore: () -> Unit) {
+    val space = MaterialTheme.spacing
     Row(
         Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = space.lg, end = space.xs, top = space.sm, bottom = space.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileThumb(task, Modifier.width(124.dp).aspectRatio(16f / 9f))
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            DownloadSourceBadge(task, Modifier.padding(top = MaterialTheme.spacing.xs))
-            Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                task.quality?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.13f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp))
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    listOf(if (task.type == ContentType.AUDIO) Format.duration(task.durationSec) else "", Format.bytes(task.totalBytes))
-                        .filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        FileThumb(task, Modifier.width(space.xxxxxl + space.xxl).aspectRatio(1f))
+        Column(Modifier.weight(1f).padding(horizontal = space.md), verticalArrangement = Arrangement.spacedBy(space.xs)) {
+            Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            DownloadSourceBadge(task)
+            task.quality?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            val progress = watched ?: if (task.lastPlayedPositionMs > 0 && task.durationSec > 0) task.lastPlayedPositionMs / 1000f / task.durationSec else null
-            if (progress != null && progress > 0f) GradientProgress(
-                progress.coerceIn(0f, 1f),
-                Modifier.padding(top = 8.dp).fillMaxWidth(0.6f).height(3.dp),
+            Text(
+                listOf(
+                    if (task.type == ContentType.AUDIO && task.durationSec > 0) Format.duration(task.durationSec) else "",
+                    Format.bytes(task.totalBytes),
+                ).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MonoTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val progress = watched ?: if (task.lastPlayedPositionMs > 0 && task.durationSec > 0) task.lastPlayedPositionMs / 1000f / task.durationSec else null
+            if (progress != null && progress > 0f) GradientProgress(progress)
         }
-        if (selected != null) Box(
-            Modifier.padding(end = 10.dp).size(24.dp).clip(CircleShape)
-                .border(2.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
-                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
-            contentAlignment = Alignment.Center,
-        ) { if (selected) Icon(QtIcons.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp)) }
-        else QtIconButton(QtIcons.MoreVert, "More", onMore, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (selected != null) LibraryAction(
+            if (selected) QtIcons.Check else QtIcons.Checklist,
+            if (selected) "Deselect ${task.title}" else "Select ${task.title}", onClick,
+        ) else LibraryAction(QtIcons.MoreVert, "Actions for ${task.title}", onMore)
     }
 }
 
@@ -400,6 +431,7 @@ private fun DoneRow(task: DownloadTask, watched: Float?, selected: Boolean?, onC
 private fun ItemMenu(
     task: DownloadTask,
     onDismiss: () -> Unit,
+    onOpen: () -> Unit,
     onVault: () -> Unit,
     onConvert: () -> Unit,
     onListen: () -> Unit,
@@ -409,39 +441,58 @@ private fun ItemMenu(
     onDelete: () -> Unit,
     onSource: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            FileThumb(task, Modifier.width(100.dp).aspectRatio(16f / 9f))
-            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                task.sourceHost?.let {
-                    Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).pressable(onClick = { onSource(); onDismiss() }))
+    val space = MaterialTheme.spacing
+    ModalBottomSheet(
+        onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = MaterialTheme.shapes.extraLarge, tonalElevation = QtDepth.Elevation,
+    ) {
+        // A scrolling sheet keeps every action reachable with large fonts and in landscape.
+        LazyColumn {
+            item {
+                Column(Modifier.padding(horizontal = space.lg, vertical = space.sm), verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                    Text(task.title, style = MaterialTheme.typography.titleSmall)
+                    DownloadSourceBadge(task)
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
-            QtIconButton(QtIcons.Edit, "Rename", { onRename(); onDismiss() }, container = MaterialTheme.colorScheme.surfaceContainerHigh)
+            fun go(action: () -> Unit) = { onDismiss(); action() }
+            item { MenuRow(QtIcons.OpenInNew, "Open", go(onOpen)) }
+            item { MenuRow(QtIcons.Share, "Share", go(onShare)) }
+            item { MenuRow(QtIcons.OpenInNew, "Open with other app", go(onOpenWith)) }
+            item { MenuRow(QtIcons.Edit, "Rename", go(onRename)) }
+            item { MenuRow(QtIcons.Lock, "Move to vault", go(onVault)) }
+            if (task.type == ContentType.VIDEO) {
+                item { MenuRow(QtIcons.Headphones, "Play as audio", go(onListen)) }
+                item { MenuRow(QtIcons.AudioFile, "Convert to audio", go(onConvert)) }
+            }
+            if (task.pageUrl?.let { it.startsWith("https://", true) || it.startsWith("http://", true) } == true) {
+                item { MenuRow(QtIcons.OpenInNew, "Open source page", go(onSource)) }
+            }
+            item { MenuRow(QtIcons.Delete, "Delete file", go(onDelete), MaterialTheme.colorScheme.error) }
+            item { Spacer(Modifier.navigationBarsPadding().height(space.md)) }
         }
-        HorizontalDivider(Modifier.padding(top = 10.dp, bottom = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
-        fun go(a: () -> Unit) = { a(); onDismiss() }
-        MenuRow(QtIcons.Lock, "Lock into Vault", Color(0xFFFF5C93), go(onVault))
-        if (task.type == ContentType.VIDEO) {
-            MenuRow(QtIcons.Headphones, "Play as audio", Color(0xFF9B7BFF), go(onListen))
-            MenuRow(QtIcons.AudioFile, "Convert to audio", Color(0xFFFF8A3D), go(onConvert))
-        }
-        MenuRow(QtIcons.Share, "Share", QtColors.Success, go(onShare))
-        MenuRow(QtIcons.OpenInNew, "Open with other app", Color(0xFF4C8DFF), go(onOpenWith))
-        MenuRow(QtIcons.Delete, "Delete file", MaterialTheme.colorScheme.error, go(onDelete))
-        Spacer(Modifier.navigationBarsPadding().height(12.dp))
     }
 }
 
 @Composable
-private fun MenuRow(icon: ImageVector, text: String, tint: Color, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).pressable(scaleDown = 0.98f, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun MenuRow(icon: ImageVector, text: String, onClick: () -> Unit, tint: Color = MaterialTheme.colorScheme.onSurface) {
+    val space = MaterialTheme.spacing
+    TextButton(
+        onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl),
+        shape = MaterialTheme.shapes.medium,
+        contentPadding = PaddingValues(horizontal = space.lg, vertical = space.md),
     ) {
-        IconTile(icon, tint = tint, size = 38.dp)
-        Text(text, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 16.dp))
+        Icon(icon, null, tint = tint, modifier = Modifier.size(space.xxl))
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = tint, modifier = Modifier.weight(1f).padding(start = space.lg))
+    }
+}
+
+@Composable
+private fun LibraryAction(
+    icon: ImageVector, label: String, onClick: () -> Unit,
+    enabled: Boolean = true, tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(MaterialTheme.spacing.xxxxxl)) {
+        Icon(icon, label, tint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

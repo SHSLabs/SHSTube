@@ -20,6 +20,24 @@ class DownloadSourceTest {
     }
 
     @Test
+    fun explicitSourceMarkersWorkForLocalPayloads() {
+        assertEquals("Torrent", task(host = "torrent").sourcePlatformLabel())
+        assertEquals("Torrent", task(page = "quicktube:torrent:0123456789abcdef", url = "magnet:?xt=urn:btih:0123456789abcdef").sourcePlatformLabel())
+        assertEquals("Torrent", task(url = "magnet:?xt=urn:btih:0123456789abcdef").sourcePlatformLabel())
+        assertEquals("Browser", task(host = "Browser").sourcePlatformLabel())
+        assertEquals("Camera", task(host = "camera").sourcePlatformLabel())
+        assertEquals("WhatsApp Status", task(host = "WhatsApp").sourcePlatformLabel())
+    }
+
+    @Test
+    fun webSourcesIgnoreCaseAndNonWebAuthorities() {
+        assertEquals("YouTube", task(page = "HTTPS://WWW.YOUTUBE.COM/watch?v=video").sourcePlatformLabel())
+        assertEquals("Instagram", task(page = "content://media/external/1", host = "instagram.com").sourcePlatformLabel())
+        assertEquals("Local file", task(host = "unrecognized marker").sourcePlatformLabel())
+        assertEquals("Unknown source", task(url = "", host = "").sourcePlatformLabel())
+    }
+
+    @Test
     fun savedHostAndUrlFallbacks() {
         assertEquals("Facebook", task(host = "m.facebook.com").sourcePlatformLabel())
         assertEquals("SoundCloud", task(page = "not a URL", host = "soundcloud.com").sourcePlatformLabel())
