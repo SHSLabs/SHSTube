@@ -45,7 +45,7 @@ jbLifecycle = "2.11.0"
 sqlite = "2.7.1"
 vlcj = "4.12.1"
 # 2.1.0-39 requires Android 28; keep support for this app's API 24 minimum.
-libtorrent4j = "2.1.0-38"
+libtorrent4j = "2.1.0-39"
 
 [libraries]
 libtorrent4j = { module = "org.libtorrent4j:libtorrent4j", version.ref = "libtorrent4j" }
