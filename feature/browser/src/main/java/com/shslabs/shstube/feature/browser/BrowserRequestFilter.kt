@@ -14,6 +14,9 @@ internal class BrowserRequestFilter(private val adBlock: BrowserAdBlockRepositor
         mediaCandidate: Boolean,
     ): Boolean {
         if (isMainFrame || mediaCandidate) return false
+        // Google Identity uses cross-origin frames, scripts, and token endpoints during consent.
+        // Limit the exception to the identity origin, not all Google/advertising domains.
+        if (isGoogleAccountUrl(url) || isGoogleAccountUrl(pageUrl)) return false
         val type = BrowserRequestPolicy.type(url, headers)
         if (type == BrowserResourceType.MEDIA || BrowserRequestPolicy.isDownload(url, headers) ||
             headers.keys.any { it.equals("Range", ignoreCase = true) }

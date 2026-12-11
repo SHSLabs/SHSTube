@@ -16,6 +16,26 @@ class SignInWindowTest {
     }
 
     @Test
+    fun desktopIdentityKeepsTheInstalledChromiumVersion() {
+        val mobile = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.7499.40 Mobile Safari/537.36"
+        val desktop = desktopBrowserUserAgent(mobile)
+        assertTrue(desktop.contains("Chrome/143.0.7499.40"))
+        assertFalse(desktop.contains("Mobile"))
+        assertEquals("custom browser", desktopBrowserUserAgent("custom browser"))
+    }
+
+    @Test
+    fun navigationAndAccountChecksUseExactSchemesAndHosts() {
+        assertTrue(isWebNavigation("https://example.com/callback?code=test"))
+        assertTrue(isGoogleAccountUrl("https://accounts.google.com/signin/rejected"))
+        assertFalse(isGoogleAccountUrl("https://accounts.google.com.evil.example/"))
+        assertFalse(isGoogleAccountUrl("http://accounts.google.com/"))
+        for (url in listOf("https-not-a-scheme:payload", "javascript:alert(1)", "intent://example.com", "https:///missing-host")) {
+            assertFalse(url, isWebNavigation(url))
+        }
+    }
+
+    @Test
     fun signInPagesAreKeptAdsAreNot() {
         assertTrue(isSignInUrl("https://accounts.google.com/o/oauth2/v2/auth?client_id=1"))
         assertTrue(isSignInUrl("https://www.facebook.com/v19.0/dialog/oauth?app_id=1"))

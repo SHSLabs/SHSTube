@@ -57,8 +57,6 @@ import com.shslabs.shstube.core.designsystem.QtDepth
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.spacing
 
-internal const val DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
 @Composable
 internal fun BrowserAddressBar(editing: Boolean, address: TextFieldValue, url: String,
     focusRequester: FocusRequester, onAddress: (TextFieldValue) -> Unit, onEdit: () -> Unit,

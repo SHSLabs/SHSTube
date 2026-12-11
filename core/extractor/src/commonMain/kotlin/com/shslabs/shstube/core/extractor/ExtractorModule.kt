@@ -16,7 +16,13 @@ val extractorModule = module {
             .followRedirects(true)
             .build()
     }
-    single { NewPipeMediaExtractor(get(), Locale.getDefault().language.ifBlank { "en" }, deviceCountry(this)) }
+    single<YouTubeSession> { youtubeSession(this) }
+    single {
+        val sessionClient = get<OkHttpClient>().newBuilder()
+            .addNetworkInterceptor(YouTubeSessionInterceptor(get()))
+            .build()
+        NewPipeMediaExtractor(sessionClient, Locale.getDefault().language.ifBlank { "en" }, deviceCountry(this))
+    }
     single<MediaExtractor> { get<NewPipeMediaExtractor>() }
     single { WebMediaFinder(get()) }
     single<InstagramSession> { instagramSession(this) }

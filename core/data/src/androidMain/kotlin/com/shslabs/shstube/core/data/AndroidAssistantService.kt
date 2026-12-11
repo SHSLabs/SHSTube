@@ -22,7 +22,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
-/** Uses the app's OkHttp pool/dispatcher, without changing media/browser client behavior. */
+/** Receives a dedicated, non-logging client; never share browser cookies or request interceptors. */
 class AndroidAssistantService(
     http: OkHttpClient,
     private val config: AssistantApiConfig,
@@ -100,7 +100,10 @@ class AndroidAssistantService(
         val message = choice?.get("message") as? JsonObject
         val content = (message?.get("content") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()
         if (content.isNullOrEmpty()) throw AssistantException(AssistantFailure.INVALID_RESPONSE)
-        return content
+        if (config.apiKey?.takeIf { it.isNotEmpty() }?.let { content.contains(it) } == true) {
+            throw AssistantException(AssistantFailure.INVALID_RESPONSE)
+        }
+        return AssistantIdentity.enforceReply(content)
     }
 
     private fun httpFailure(code: Int) = when (code) {

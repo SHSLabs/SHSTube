@@ -42,6 +42,14 @@ class BrowserRequestFilterTest {
     }
 
     @Test
+    fun googleConsentRequestsBypassFilteringWithoutAllowingLookalikeDomains() {
+        assertFalse(filter.shouldBlock("https://accounts.google.com/gsi/client", pageUrl, emptyMap(), false, false))
+        assertFalse(filter.shouldBlock("https://www.gstatic.com/login.js", "https://accounts.google.com/signin", emptyMap(), false, false))
+        assertTrue(filter.shouldBlock("https://accounts.google.com.evil.example/ads.js", pageUrl, emptyMap(), false, false))
+        assertEquals(1, repository.requests.size)
+    }
+
+    @Test
     fun mainFrameNavigationIsNeverFiltered() {
         assertFalse(filter.shouldBlock("https://ads.example/landing", pageUrl, emptyMap(), true, false))
         assertTrue(repository.requests.isEmpty())

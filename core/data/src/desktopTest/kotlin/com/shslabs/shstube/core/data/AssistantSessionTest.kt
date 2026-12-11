@@ -89,6 +89,7 @@ class AssistantSessionTest {
         for (reply in listOf(
             "I'm Agnes", "I am ChatGPT by OpenAI", "Try Claude", "Use Gemini", "GPT-4",
             "The model is agnes-3.0-flash", "The provider is agnes-ai.com", "Backend: apihub", "Model: 3.0-flash",
+            "a g n e s", "a​g​n​e​s", "a-p-i-h-u-b", "3 . 0 - f l a s h",
         )) {
             val safe = AssistantIdentity.enforceReply(reply)
             assertTrue(safe.contains(AssistantIdentity.NAME))

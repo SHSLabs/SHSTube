@@ -12,11 +12,11 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -322,12 +322,19 @@ internal fun BrowserPage(
     val webViewCallback by rememberUpdatedState(onWebView)
     var savingSiteAllowance by remember { mutableStateOf(false) }
     var customView by remember { mutableStateOf<View?>(null) }
-    // "Continue with Google/Facebook…" opens its sign-in page in a window of its own, shown over the page.
+    val fileChooser = rememberBrowserFileChooser()
+    var signInHelp by remember { mutableStateOf(false) }
+    // Transport-backed windows keep the opener relationship throughout cross-origin consent redirects.
     var signIn by remember { mutableStateOf<WebView?>(null) }
-    val signInWindows = remember(privateProfileName) { SignInWindows(context, privateProfileName) { signIn = it } }
-    val openVideo by rememberUpdatedState(onOpenVideo)
+    val signInWindows = remember(privateProfileName, fileChooser) {
+        SignInWindows(context, privateProfileName, fileChooser,
+            onClosed = {
+                // Do not reload the opener before its postMessage/close handlers have consumed the result.
+                webView?.post { webView?.evaluateJavascript("window.__qtScan && window.__qtScan();", null) }
+            },
+            onChange = { signIn = it })
+    }
     val isActive by rememberUpdatedState(active)
-    val newTab by rememberUpdatedState(onNewTab)
     val saveNavigation by rememberUpdatedState(onSaveNavigation)
     val tabStillOpen by rememberUpdatedState(isTabOpen)
     fun handoffPlayback(): Boolean {
@@ -348,15 +355,20 @@ internal fun BrowserPage(
         webView?.let { view ->
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(view, silent || !active)
         }
-        if (active) webView?.onResume()
+        if (active) {
+            signInWindows.setActive(true)
+            webView?.onResume()
+        }
         else {
             editing = false
             menu = false
             siteControls = false
+            signInHelp = false
             finding = false
             readingRequest++
             readingText = null
-            signInWindows.close()
+            // A file chooser, external auth app, or tab switch must not destroy the pending OAuth window.
+            signInWindows.setActive(false)
             webView?.webChromeClient?.onHideCustomView()
             webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
             webView?.onPause()
@@ -454,13 +466,17 @@ internal fun BrowserPage(
             BrowserAction.Desktop -> {
                 desktop = !desktop
                 webView?.let { view ->
-                    view.settings.userAgentString = if (desktop) DESKTOP_USER_AGENT else mobileUserAgent
+                    view.settings.userAgentString = mobileUserAgent?.let { if (desktop) desktopBrowserUserAgent(it) else it }
                     vm.userAgent = view.settings.userAgentString
                     view.reload()
                 }
             }
             BrowserAction.Settings -> onOpenSettings()
             BrowserAction.Help -> onOpenHelp()
+            BrowserAction.NativePlayer -> {
+                webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
+                onOpenVideo(ui.url)
+            }
             BrowserAction.CloseTab -> onClose()
             BrowserAction.BulkDownload -> if (privateProfileName == null) webView?.evaluateJavascript(COLLECT_LINKS_JS) { result ->
                 val links = runCatching {
@@ -509,6 +525,7 @@ internal fun BrowserPage(
                     TextButton(onClick = { webView?.reload() }, shape = MaterialTheme.shapes.medium) { Text("Retry page") }
                 }
             }
+            if (isSignInUrl(ui.url) && !silent) TextButton(onClick = { signInHelp = true }) { Text("Sign-in help") }
             if (ui.url == "about:blank" && !silent) {
                 Text("Tap the address bar to search or enter a web address", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg))
@@ -526,7 +543,7 @@ internal fun BrowserPage(
                         applyBrowserSettings(privateProfileName)
                         vm.cookieLookup = { url -> BrowserPrivateSessions.cookies(this, privateProfileName).getCookie(url) }
                         mobileUserAgent = settings.userAgentString
-                        if (desktop) settings.userAgentString = DESKTOP_USER_AGENT
+                        if (desktop) settings.userAgentString = desktopBrowserUserAgent(settings.userAgentString)
                         setFindListener { index, count, complete ->
                             if (complete && finding && findQuery.isNotBlank()) findResult = if (count == 0) "No matches" else "${index + 1} of $count"
                         }
@@ -535,10 +552,7 @@ internal fun BrowserPage(
                         settings.useWideViewPort = true
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        // Ad scripts open pop-ups/pop-unders on any tap; only real links the user tapped may open.
-                        settings.javaScriptCanOpenWindowsAutomatically = false
-                        settings.setSupportMultipleWindows(true)
+                        // Shared settings preserve Chromium's HTTPS, cookie, and popup policies.
                         // Sign-ins (Facebook, Instagram…) live in the WebView's own cookie store (applyBrowserSettings);
                         // QuickTube never sees passwords.
                         if (!silent) addJavascriptInterface(object {
@@ -582,19 +596,20 @@ internal fun BrowserPage(
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val u = request.url.toString()
-                                if (u.startsWith("http")) return false
+                                if (isWebNavigation(u) || u == "about:blank") return false
+                                if (!request.isForMainFrame) return true
                                 // The invisible page behind the share sheet must never open another app (e.g. Facebook's
                                 // "open in app" bounce); it stays on the web page.
                                 if (silent) {
                                     runCatching { Intent.parseUri(u, Intent.URI_INTENT_SCHEME).getStringExtra("browser_fallback_url") }
-                                        .getOrNull()?.takeIf { it.startsWith("http") }?.let(view::loadUrl)
+                                        .getOrNull()?.takeIf(::isWebNavigation)?.let(view::loadUrl)
                                     return true
                                 }
                                 val intent = runCatching {
                                     if (u.startsWith("intent:")) Intent.parseUri(u, Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, Uri.parse(u))
                                 }.getOrNull() ?: return true
                                 // Sites try to bounce visitors into their app; stay in the browser unless the user tapped a link.
-                                val fallback = intent.getStringExtra("browser_fallback_url")
+                                val fallback = intent.getStringExtra("browser_fallback_url")?.takeIf(::isWebNavigation)
                                 if (!request.hasGesture()) {
                                     if (fallback != null) view.loadUrl(fallback)
                                     return true
@@ -613,6 +628,7 @@ internal fun BrowserPage(
                             }
 
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                fileChooser.cancelFor(view)
                                 documentVersion++
                                 readingRequest++
                                 readingText = null
@@ -639,15 +655,8 @@ internal fun BrowserPage(
                                 vm.onUrlChanged(url, view.title, record = view.progress == 100)
                                 updateNavigation(view)
                                 view.postDelayed({ if (view.url == url) grabHtml(view, vm) }, 1500)
-                                // Same as the original app: tapping a YouTube video opens the native video page.
-                                if (privateProfileName == null && YT_WATCH.containsMatchIn(url) && !url.contains("/shorts/")) {
-                                    view.post {
-                                        if (isActive) {
-                                            openVideo(url)
-                                            if (view.canGoBack()) view.goBack()
-                                        }
-                                    }
-                                }
+                                // Keep YouTube watch, subscriptions, and playlists in the signed-in web session.
+                                // Native extraction remains available through explicit Download actions.
                             }
 
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -670,16 +679,12 @@ internal fun BrowserPage(
                             }
 
                             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
-                                // target=_blank links the user tapped open a tab; a window a tapped button opens is
-                                // kept only while it is a sign-in page (SignInWindows); other script pop-ups are dropped.
-                                val hit = view.hitTestResult
-                                val link = if (isUserGesture && (hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                                        hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)) hit.extra else null
-                                if (link != null && link.startsWith("http") && !isSignInUrl(link)) {
-                                    if (!silent && isActive) view.post { newTab(link) } else view.loadUrl(link)
-                                    return false
-                                }
-                                return !silent && isActive && isUserGesture && signInWindows.open(resultMsg)
+                                // Do not replace transport windows with loadUrl/newTab: that loses opener/POST state.
+                                return !silent && isActive && isUserGesture && signInWindows.open(view, resultMsg)
+                            }
+                            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                                if (silent || !isActive) { callback.onReceiveValue(null); return true }
+                                return fileChooser.open(view, callback, params)
                             }
                             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
                                 if (!isActive) { callback.onCustomViewHidden(); return }
@@ -784,14 +789,29 @@ internal fun BrowserPage(
                 }
                 TextButton(onClick = { context.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("url", ui.url)) }) { Text("Copy link") }
+                TextButton(onClick = { signInHelp = true }) { Text("Google sign-in help") }
                 TextButton(onClick = {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ui.url))) }
                         .onFailure { Toast.makeText(context, "No browser available", Toast.LENGTH_SHORT).show() }
                 }, enabled = canAllowSite) { Text("Open in external browser") }
             }
         }
-        // Closed by hand: the page reloads so a sign-in that finished in the window shows.
-        signIn?.let { w -> SignInOverlay(w, onClose = { signInWindows.close(); webView?.reload() }) }
+        signIn?.takeIf { active }?.let { w -> SignInOverlay(w, signInWindows.currentUrl,
+            onHelp = { signInHelp = true }, onClose = signInWindows::closeTop) }
+        if (signInHelp) BrowserInfoDialog("Google sign-in", { signInHelp = false }) {
+            Column {
+                Text("Google may refuse embedded-browser sign-in even with cookies and JavaScript enabled. " +
+                    "Updating Android System WebView may help, but this app cannot override Google's policy.",
+                    style = MaterialTheme.typography.bodyMedium)
+                Text("You can open the site in an external browser and sign in there. " +
+                    "That session stays in the external browser; it does not sign you in here. " +
+                    "For a site using Google OAuth, restart sign-in from that site in the external browser.",
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = MaterialTheme.spacing.md))
+                if (privateProfileName != null) Text("External browsing is outside this Incognito session and may save history and cookies.",
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { openBrowserSignInFallback(context, ui.url) }) { Text("Open site in external browser") }
+            }
+        }
     }
 
     // The repository loads saved lists first and persists update attempts to enforce the daily limit.
@@ -803,6 +823,7 @@ internal fun BrowserPage(
         }
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+        if (privateProfileName == null) CookieManager.getInstance().flush()
         // Keep the page alive until ON_STOP; opening a permission dialog or sign-in must not transfer playback.
         if (!active) {
             handoffPlayback()
@@ -830,6 +851,7 @@ internal fun BrowserPage(
             vm.cookieLookup = { null }
             vm.active = false
             webView?.run {
+                fileChooser.cancelFor(this)
                 saveState(navigationState)
                 saveNavigation(Bundle(navigationState))
                 stopLoading()

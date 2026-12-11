@@ -23,6 +23,7 @@ hs_err_pid*.log
 
 # ---- Secrets: NEVER commit these ----
 local.properties
+local.properties.assistant-*
 keystore.properties
 *.jks
 *.keystore

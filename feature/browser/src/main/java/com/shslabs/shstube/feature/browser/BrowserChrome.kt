@@ -50,7 +50,7 @@ internal fun BrowserTabCountIcon(count: Int, modifier: Modifier = Modifier) {
 internal enum class BrowserAction {
     Back, Forward, Bookmark, Download, Reload, NewTab, Incognito, Group, History, DeleteData,
     SiteControls, Downloads, Bookmarks, RecentTabs, Share, Find, Translate, Reading, Shortcut,
-    Desktop, Settings, Help, BulkDownload, CloseTab,
+    Desktop, Settings, Help, BulkDownload, NativePlayer, CloseTab,
 }
 
 @Composable
@@ -130,6 +130,10 @@ internal fun BrowserOverflowMenu(
         MenuDivider()
         BrowserMenuItem("Settings", QtIcons.Settings) { act(BrowserAction.Settings) }
         BrowserMenuItem("Help & feedback", QtIcons.Help) { act(BrowserAction.Help) }
+        // YouTube stays in the signed-in WebView unless the user explicitly chooses native playback.
+        if (!privateTab && com.shslabs.shstube.core.common.Urls.youtubeVideoId(page.url) != null) {
+            BrowserMenuItem("Open native player", QtIcons.FitScreen) { act(BrowserAction.NativePlayer) }
+        }
         // Keep the existing bulk extraction and explicit close action reachable.
         if (canBulk) BrowserMenuItem("Download all on this page", QtIcons.Checklist) { act(BrowserAction.BulkDownload) }
         BrowserMenuItem("Close tab", QtIcons.Close) { act(BrowserAction.CloseTab) }

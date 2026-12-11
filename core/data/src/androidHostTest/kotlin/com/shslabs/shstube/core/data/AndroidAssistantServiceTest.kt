@@ -54,7 +54,7 @@ class AndroidAssistantServiceTest {
         var calls = 0
         val http = OkHttpClient.Builder().addInterceptor { calls++; error("No request expected") }.build()
         try {
-            for (key in listOf("", "invalid key", "invalid\nkey")) {
+            for (key in listOf(null, "", "invalid key", "invalid\nkey")) {
                 val service = AndroidAssistantService(http, config.copy(apiKey = key))
                 val failure = runCatching { service.reply(emptyList()) }.exceptionOrNull() as AssistantException
                 assertEquals(AssistantFailure.UNAVAILABLE, failure.failure)
@@ -94,6 +94,23 @@ class AndroidAssistantServiceTest {
                 http.dispatcher.executorService.shutdown()
                 http.connectionPool.evictAll()
             }
+        }
+    }
+
+    @Test
+    fun configurationDiagnosticsAndEchoedCredentialsStayPrivate() = runBlocking {
+        assertFalse(config.toString().contains("unit-test-key"))
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"choices":[{"message":{"content":"unit-test-key"}}]}""".toResponseBody()).build()
+        }.build()
+        try {
+            val error = runCatching { AndroidAssistantService(http, config).reply(emptyList()) }.exceptionOrNull()
+            assertTrue(error is AssistantException)
+            assertFalse(error?.message.orEmpty().contains("unit-test-key"))
+        } finally {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
         }
     }
 
