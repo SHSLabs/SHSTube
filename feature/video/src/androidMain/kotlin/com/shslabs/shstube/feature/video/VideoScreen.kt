@@ -163,9 +163,9 @@ fun VideoScreen(
             Toast.makeText(context, if (saved) "Removed from Watch later" else "Saved to Watch later", Toast.LENGTH_SHORT).show()
         },
         PlayerOption(QtIcons.PlaylistAdd, "Save to playlist") { savePlaylist = true },
-        PlayerOption(QtIcons.Headphones, "Play in background") {
+        PlayerOption(QtIcons.Headphones, "Audio only") {
             vm.playInBackground()
-            Toast.makeText(context, "Playing audio in background", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Video decoding disabled", Toast.LENGTH_SHORT).show()
         },
     )
 
@@ -238,7 +238,7 @@ fun VideoScreen(
                                 Toast.makeText(context, if (saved) "Removed from Watch later" else "Saved to Watch later", Toast.LENGTH_SHORT).show()
                             }, container = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.padding(start = 12.dp),
                                 tint = if (saved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                            // Background play stays in the player's options; this place is for local playlists.
+                            // Audio continues on leaving; this place is for local playlists.
                             QtIconButton(QtIcons.PlaylistAdd, "Save to playlist", { savePlaylist = true },
                                 container = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.padding(start = 8.dp))
                             QtIconButton(QtIcons.MoreVert, "More", { showAbout = true }, container = MaterialTheme.colorScheme.surfaceContainerHigh,

@@ -8,7 +8,7 @@ import org.koin.dsl.module
 
 val browserModule = module {
     single { BrowserLibraryStore(File(androidContext().filesDir, "browser-library.json"), get()) }
-    viewModel { BrowserViewModel(get(), get(), get(), get()) }
+    viewModel { BrowserViewModel(get(), get(), get(), get(), get()) }
     viewModel { BrowserTabsViewModel(get<SavedStateHandle>()) }
     viewModel { SitesViewModel(get(), get()) }
 }

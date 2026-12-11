@@ -136,16 +136,9 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         // Leaving the app from a playing video (Settings → Player → Picture-in-picture): it goes on in the floating
         // window, a task of its own, so opening QuickTube again doesn't close it.
-        if (PipState.wanted.value && !PipState.floating.value) FloatingPlayerActivity.start(this)
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // Gallery playback may have outlived its activity and now belong to the mini-player.
-        val playback = player.state.value
-        val current = playback.current
-        if (!isChangingConfigurations && !PipState.floating.value && !PipState.galleryVisible.value &&
-            current?.isVideo == true && !playback.audioOnly && !player.prefs.backgroundPlay) player.pause()
+        if (PipState.wanted.value && !PipState.floating.value && PipState.browserHandoff?.invoke() != false) {
+            FloatingPlayerActivity.start(this)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

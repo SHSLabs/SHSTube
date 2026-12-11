@@ -102,11 +102,6 @@ fun PlayerSettingsScreen(onBack: () -> Unit) {
                 SwitchRow(
                     "Picture-in-picture", "Leaving a playing video keeps it in a small floating window", s.autoPip, QtIcons.PictureInPicture,
                 ) { v -> set { it.copy(autoPip = v) } }
-                RowDivider()
-                SwitchRow(
-                    "Background play", "Keep player and browser audio playing after leaving the app",
-                    s.backgroundPlay, QtIcons.Headphones,
-                ) { v -> set { it.copy(backgroundPlay = v) } }
             }
             GroupLabel("Gestures")
             QtCard {

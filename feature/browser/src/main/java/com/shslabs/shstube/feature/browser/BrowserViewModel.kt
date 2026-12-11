@@ -48,6 +48,7 @@ data class PageVideo(
     val poster: String?,
     /** The video's own page (/video/…, /reel/…, /p/…) when it plays inside a feed or profile; null otherwise. */
     val link: String? = null,
+    val isAudio: Boolean = false,
 )
 
 data class BrowserUi(
@@ -70,6 +71,7 @@ class BrowserViewModel(
     private val sheet: DownloadSheetController,
     private val adBlock: BrowserAdBlockRepository,
     private val instagram: InstagramFetcher,
+    private val player: com.shslabs.shstube.core.media.PlayerController,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(BrowserUi())
     val ui: StateFlow<BrowserUi> = _ui
@@ -115,6 +117,9 @@ class BrowserViewModel(
 
     private fun sessionHeaders(mediaUrl: String): Map<String, String> = buildMap {
         put("Referer", _ui.value.url)
+        android.net.Uri.parse(_ui.value.url).let { page ->
+            if (page.scheme == "http" || page.scheme == "https") page.encodedAuthority?.let { put("Origin", "${page.scheme}://$it") }
+        }
         userAgent?.let { put("User-Agent", it) }
         android.webkit.CookieManager.getInstance().getCookie(mediaUrl)?.let { put("Cookie", it) }
     }
@@ -267,11 +272,14 @@ class BrowserViewModel(
         frames[frameId] = now to videos
         frames.entries.removeAll { now - it.value.first > 6000 }
         val all = frames.values.flatMap { it.second }
-        val main = all.filter(::isMainVideo).maxByOrNull { if (it.duration > 0) it.duration else 1e9 }
+        val main = all.filter(::isMainVideo).maxWithOrNull(compareBy<PageVideo> { it.playing }
+            .thenBy { if (it.duration > 0) it.duration else 1e9 })
         _ui.update { s ->
+            val previous = s.mainVideo
+            val previousReport = previous?.let { old -> all.firstOrNull { it.sources == old.sources && it.isAudio == old.isAudio } }
             s.copy(
-                // Once a video is confirmed it stays until navigation (pausing shouldn't hide the button).
-                mainVideo = main ?: s.mainVideo,
+                // Keep the selected element's paused/ended state current so lifecycle handoff cannot restart it.
+                mainVideo = main ?: previousReport ?: previous?.copy(playing = false),
                 title = title?.takeIf { it.isNotBlank() } ?: s.title,
                 pageImage = image ?: s.pageImage,
             )
@@ -285,6 +293,7 @@ class BrowserViewModel(
      */
     private fun isMainVideo(v: PageVideo): Boolean {
         if (!(v.playing || v.currentTime > 0.5)) return false
+        if (v.isAudio) return v.userStarted && !v.muted
         if (v.width < 80) return false
         val big = v.viewportWidth > 0 && v.width >= v.viewportWidth * 0.6
         if (v.userStarted && (big || !v.muted)) return true
@@ -302,6 +311,37 @@ class BrowserViewModel(
             _ui.update { s -> if (s.url.substringBefore('#') != url.substringBefore('#')) s else s.copy(pageMedia = media) }
             maybeAutoDownload()
         }
+    }
+
+    /** Automatic lifecycle handoff runs synchronously, before the tab's ViewModel or WebView can be destroyed. */
+    fun continueInBackground(): Boolean {
+        if (!recordHistory) return false
+        val page = _ui.value
+        val video = page.mainVideo?.takeIf { it.playing && !it.muted } ?: return false
+        // A native player started after this page must not be replaced by a stale page report.
+        if (player.state.value.playWhenReady) return false
+        val direct = video.sources.firstOrNull { source ->
+            val uri = android.net.Uri.parse(source)
+            (uri.scheme == "http" || uri.scheme == "https") && !StreamResolver.isSegment(source)
+        }
+        val nativePage = Urls.youtubeVideoId(page.url) != null ||
+            com.shslabs.shstube.core.extractor.VimeoReader.videoId(page.url) != null ||
+            com.shslabs.shstube.core.extractor.DailymotionReader.videoId(page.url) != null ||
+            com.shslabs.shstube.core.extractor.BilibiliReader.videoId(page.url) != null
+        // Blob/MSE and DRM-only elements have no transferable source; do not play a guessed feed item or ad.
+        if (direct == null && !nativePage) return false
+        val item = if (direct != null && !nativePage) com.shslabs.shstube.core.media.PlayItem(
+            id = "browser:${page.url}", uri = direct, title = page.title.ifBlank { Urls.host(page.url) ?: page.url },
+            artist = Urls.host(page.url).orEmpty(), artwork = video.poster?.takeIf { it.startsWith("http") } ?: page.pageImage,
+            isVideo = !video.isAudio, historyKey = page.url,
+            startPositionMs = (video.currentTime * 1000).toLong().coerceAtLeast(0), httpHeaders = sessionHeaders(direct),
+        ) else com.shslabs.shstube.core.media.OnlineVideo.item(
+            com.shslabs.shstube.core.model.MediaItem(url = page.url, title = page.title, thumbnail = page.pageImage),
+        ).copy(startPositionMs = (video.currentTime * 1000).toLong().coerceAtLeast(0))
+        // Mark the snapshot before dispatch so ON_PAUSE, tab disposal and ON_STOP cannot hand it off twice.
+        _ui.update { it.copy(mainVideo = video.copy(playing = false)) }
+        player.play(listOf(item))
+        return true
     }
 
     /** Set when the browser was opened from a pasted/shared link: show the download sheet as soon as possible, once. */

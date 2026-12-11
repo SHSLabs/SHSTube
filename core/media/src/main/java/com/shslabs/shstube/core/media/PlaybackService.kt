@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
@@ -29,7 +30,6 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
-import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
@@ -40,17 +40,34 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
 @UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private lateinit var notificationProvider: PlaybackNotificationProvider
+    private val notificationHandler = Handler(Looper.getMainLooper())
+    private val notificationTick = object : Runnable {
+        override fun run() {
+            val current = session ?: return
+            if (!PlaybackNotificationProvider.isPlaybackRequested(current.player)) return
+            // Position does not emit Player events; refresh the custom timestamps and white thumb.
+            onUpdateNotification(current, PlaybackNotificationProvider.isPlaybackRequested(current.player))
+            notificationHandler.postDelayed(this, NOTIFICATION_UPDATE_MS)
+        }
+    }
+    private val notificationListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            notificationHandler.removeCallbacks(notificationTick)
+            if (PlaybackNotificationProvider.isPlaybackRequested(player)) {
+                notificationHandler.postDelayed(notificationTick, NOTIFICATION_UPDATE_MS)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        // Media3 owns the foreground lifecycle; downloads and torrents keep their own notifications.
-        setMediaNotificationProvider(
-            DefaultMediaNotificationProvider.Builder(this)
-                .setNotificationId(NOTIFICATION_ID)
-                .setChannelId(NOTIFICATION_CHANNEL)
-                .setChannelName(R.string.playback_notification_channel)
-                .build(),
-        )
+        notificationProvider = PlaybackNotificationProvider(this)
+        setMediaNotificationProvider(notificationProvider)
+        // Use Media3's own foreground bookkeeping, not an independent stopForeground call that
+        // would leave its manager believing the service was still foreground when Play is pressed.
+        // The default is a ten-minute paused grace period; one millisecond makes pause dismissible.
+        setForegroundServiceTimeoutMs(1L)
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
@@ -81,6 +98,7 @@ class PlaybackService : MediaSessionService() {
             .putExtra("open", "player")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         exo = player
+        player.addListener(notificationListener)
         // Native queue commands remain available to notification, lock-screen and external controllers.
         // Forward all state (including duration/position for system scrubbing), sharing app skip/stop behavior.
         val sessionPlayer = object : ForwardingSimpleBasePlayer(player) {
@@ -123,7 +141,7 @@ class PlaybackService : MediaSessionService() {
                     .build(),
                 CommandButton.Builder(CommandButton.ICON_STOP)
                     .setPlayerCommand(Player.COMMAND_STOP)
-                    .setDisplayName("Dismiss")
+                    .setDisplayName(getString(R.string.playback_stop))
                     .setSlots(CommandButton.SLOT_OVERFLOW)
                     .build(),
             ))
@@ -145,14 +163,62 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val current = session
+        val player = current?.player
+        when (intent?.action) {
+            PlaybackNotificationProvider.ACTION_PREVIOUS -> player?.let {
+                org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java).previous(it)
+            }
+            PlaybackNotificationProvider.ACTION_TOGGLE -> player?.let {
+                if (it.playWhenReady) it.pause() else {
+                    if (it.playbackState == Player.STATE_IDLE) it.prepare()
+                    if (it.playbackState == Player.STATE_ENDED) it.seekToDefaultPosition()
+                    it.play()
+                }
+            }
+            PlaybackNotificationProvider.ACTION_NEXT -> player?.let {
+                org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java).next(it)
+            }
+            PlaybackNotificationProvider.ACTION_STOP -> stopFromNotification()
+            PlaybackNotificationProvider.ACTION_DISMISS -> {
+                // A late delete intent must not stop playback that the user has already resumed.
+                if (player == null || !PlaybackNotificationProvider.isPlaybackRequested(player)) stopFromNotification()
+            }
+            PlaybackNotificationProvider.ACTION_EXPAND -> {
+                notificationProvider.expanded = !notificationProvider.expanded
+                if (current != null) onUpdateNotification(current, PlaybackNotificationProvider.isPlaybackRequested(current.player))
+            }
+            PlaybackNotificationProvider.ACTION_SEEK -> player?.let {
+                val duration = it.duration
+                if (it.isCurrentMediaItemSeekable && duration > 0 &&
+                    intent.getStringExtra(PlaybackNotificationProvider.EXTRA_MEDIA_ID) == it.currentMediaItem?.mediaId
+                ) {
+                    it.seekTo(intent.getLongExtra(PlaybackNotificationProvider.EXTRA_POSITION, 0).coerceIn(0, duration))
+                    if (current != null) onUpdateNotification(current, PlaybackNotificationProvider.isPlaybackRequested(current.player))
+                }
+            }
+            else -> return super.onStartCommand(intent, flags, startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopFromNotification() {
+        notificationHandler.removeCallbacks(notificationTick)
+        session?.player?.stop()
+        stopSelf()
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
-            stopSelf()
+        if (player == null || !PlaybackNotificationProvider.isPlaybackRequested(player)) {
+            stopFromNotification()
         }
     }
 
     override fun onDestroy() {
+        notificationHandler.removeCallbacksAndMessages(null)
+        exo?.removeListener(notificationListener)
         exo = null
         preloader?.release()
         preloader = null
@@ -165,7 +231,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Plays a separate audio URL alongside a video-only URL (high quality online streams). */
-    private class SplitStreamSourceFactory(
+    private inner class SplitStreamSourceFactory(
         private val delegate: DefaultMediaSourceFactory,
         private val dataSource: DataSource.Factory,
     ) : MediaSource.Factory {
@@ -174,6 +240,10 @@ class PlaybackService : MediaSessionService() {
         override fun getSupportedTypes() = delegate.supportedTypes
 
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            BrowserPlaybackDataSource.forItem(this@PlaybackService, mediaItem)?.let { browserSource ->
+                return DefaultMediaSourceFactory(browserSource, LongMp4ExtractorsFactory(this@PlaybackService))
+                    .createMediaSource(mediaItem)
+            }
             OnlineVideo.pageUrl(checkNotNull(mediaItem.localConfiguration).uri)?.let { page ->
                 return OnlineVideoSource(mediaItem, page, this) {
                     org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java)
@@ -199,10 +269,9 @@ class PlaybackService : MediaSessionService() {
         internal var exo: ExoPlayer? = null
         internal var preloader: NeighbourPreloader? = null
 
-        // Download completion notifications use positive database ids plus an offset.
-        private const val NOTIFICATION_ID = -4104
-        private const val NOTIFICATION_CHANNEL = "media_playback"
+        private const val NOTIFICATION_UPDATE_MS = 1_000L
 
+        const val EXTRA_SOURCE_URI = "source_uri"
         const val EXTRA_AUDIO_URI = "audio_uri"
         const val EXTRA_ID = "item_id"
         const val EXTRA_IS_VIDEO = "is_video"
@@ -210,11 +279,12 @@ class PlaybackService : MediaSessionService() {
 
         const val EXTRA_SUBTITLE_URI = "subtitle_uri"
 
-        fun extras(id: String, isVideo: Boolean, audioUri: String?, subtitleUri: String? = null) = Bundle().apply {
+        fun extras(id: String, isVideo: Boolean, audioUri: String?, subtitleUri: String? = null, sourceUri: String? = null) = Bundle().apply {
             putString(EXTRA_ID, id)
             putBoolean(EXTRA_IS_VIDEO, isVideo)
             audioUri?.let { putString(EXTRA_AUDIO_URI, it) }
             subtitleUri?.let { putString(EXTRA_SUBTITLE_URI, it) }
+            sourceUri?.let { putString(EXTRA_SOURCE_URI, it) }
         }
 
         /** Captions an item asked for in its extras (controllers drop subtitle tracks, extras survive). */

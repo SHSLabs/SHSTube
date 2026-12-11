@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Platform notification tokens: stone canvas and pure-white transport/progress foregrounds. -->
+    <color name="playback_canvas">#0C0A09</color>
+    <color name="playback_foreground">#FFFFFF</color>
+    <color name="playback_secondary">#D6D3D1</color>
+    <dimen name="playback_space_small">4dp</dimen>
+    <dimen name="playback_space_medium">8dp</dimen>
+    <dimen name="playback_space_large">16dp</dimen>
+    <dimen name="playback_touch_target">48dp</dimen>
+    <dimen name="playback_logo_size">20dp</dimen>
+    <dimen name="playback_control_padding">12dp</dimen>
+    <dimen name="playback_artwork_width">160dp</dimen>
+    <dimen name="playback_seek_track">4dp</dimen>
+    <dimen name="playback_seek_thumb">16dp</dimen>
+    <dimen name="playback_metadata_size">12sp</dimen>
+    <dimen name="playback_title_size">16sp</dimen>
+</resources>

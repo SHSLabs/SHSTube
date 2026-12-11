@@ -151,14 +151,14 @@ private const val SNIFF_JS = """
   document.addEventListener('play',function(e){mark(e.target);},true);
   // Players inside shadow DOM don't send events to the document; catch them when they call play().
   try{var op=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){mark(this);setTimeout(function(){window.__qtScan&&window.__qtScan();},300);return op.apply(this,arguments);};}catch(x){}
-  ['play','playing','loadedmetadata'].forEach(function(e){document.addEventListener(e,function(){setTimeout(function(){window.__qtScan&&window.__qtScan();},250);},true);});
+  ['play','playing','pause','ended','loadedmetadata'].forEach(function(e){document.addEventListener(e,function(){window.__qtScan&&window.__qtScan();},true);});
   setInterval(function(){window.__qtScan&&window.__qtScan();},2000);}
  window.__qtScan=function(){try{
   var vw=window.innerWidth||document.documentElement.clientWidth||0, vids=[], all=new Set();
-  function walk(root){root.querySelectorAll('video').forEach(function(v){all.add(v);});
+  function walk(root){root.querySelectorAll('video,audio').forEach(function(v){all.add(v);});
    root.querySelectorAll('*').forEach(function(el){if(el.shadowRoot)walk(el.shadowRoot);});}
   walk(document);
-  if(window.__qtSeen)window.__qtSeen.forEach(function(v){if(v.isConnected&&v.tagName==='VIDEO')all.add(v);});
+  if(window.__qtSeen)window.__qtSeen.forEach(function(v){if(v.isConnected&&/^(VIDEO|AUDIO)$/.test(v.tagName))all.add(v);});
   // The video's own page (feeds and profiles show many videos under one address): the one post link around it.
   var POST='a[href*="/video/"],a[href*="/photo/"],a[href*="/reel/"],a[href*="/reels/"],a[href*="/p/"],a[href*="/status/"]';
   function link(v){try{var e=v;for(var i=0;i<12&&e;i++){if(e.tagName==='A'&&e.matches(POST))return e.href;
@@ -169,7 +169,7 @@ private const val SNIFF_JS = """
    var r=v.getBoundingClientRect(), s=[];
    if(v.currentSrc)s.push(v.currentSrc); if(v.src)s.push(v.src);
    v.querySelectorAll('source').forEach(function(x){if(x.src)s.push(x.src);});
-   vids.push({s:s,u:!!v.__qtUser,p:!v.paused&&!v.ended,t:v.currentTime||0,d:isFinite(v.duration)?v.duration:-1,m:!!v.muted,l:!!v.loop,w:r.width||0,vw:vw,po:v.poster||'',k:link(v)});
+   vids.push({s:s,u:!!v.__qtUser,p:!v.paused&&!v.ended,t:v.currentTime||0,d:isFinite(v.duration)?v.duration:-1,m:!!v.muted,l:!!v.loop,w:r.width||0,vw:vw,po:v.poster||'',k:link(v),a:v.tagName==='AUDIO'});
   });
   function meta(p){var m=document.querySelector('meta[property="'+p+'"],meta[name="'+p+'"]');return m?m.content:null;}
   if(!vids.length&&window!==window.top)return;
@@ -334,7 +334,20 @@ internal fun BrowserPage(
     val isActive by rememberUpdatedState(active)
     val newTab by rememberUpdatedState(onNewTab)
     val saveNavigation by rememberUpdatedState(onSaveNavigation)
+    fun handoffPlayback(): Boolean {
+        if (silent || !vm.continueInBackground()) return false
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) webView?.let { WebViewCompat.setAudioMuted(it, true) }
+        webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
+        return true
+    }
+    DisposableEffect(customView, vm) {
+        val handoff: (() -> Boolean)? = if (customView != null && !silent) ({ handoffPlayback() }) else null
+        if (handoff != null) PipState.browserHandoff = handoff
+        onDispose { if (PipState.browserHandoff === handoff) PipState.browserHandoff = null }
+    }
+
     LaunchedEffect(active, webView) {
+        if (!active) handoffPlayback()
         vm.active = active
         webView?.let { view ->
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(view, silent || !active)
@@ -376,8 +389,8 @@ internal fun BrowserPage(
         when {
             customView != null -> webView?.webChromeClient?.onHideCustomView()
             editing -> editing = false
-            webView?.canGoBack() == true -> webView?.goBack()
-            else -> onClose()
+            webView?.canGoBack() == true -> { handoffPlayback(); webView?.goBack() }
+            else -> { handoffPlayback(); onClose() }
         }
     }
 
@@ -532,7 +545,7 @@ internal fun BrowserPage(
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { webView?.goBack() }, enabled = ui.canGoBack) { Icon(QtIcons.ArrowBack, "Go back") }
+                IconButton(onClick = { handoffPlayback(); webView?.goBack() }, enabled = ui.canGoBack) { Icon(QtIcons.ArrowBack, "Go back") }
                 IconButton(onClick = { webView?.goForward() }, enabled = ui.canGoForward) {
                     Icon(QtIcons.ArrowBack, "Go forward", Modifier.rotate(180f))
                 }
@@ -558,7 +571,7 @@ internal fun BrowserPage(
                     object : WebView(ctx) {
                         override fun onWindowVisibilityChanged(visibility: Int) {
                             // WebView otherwise suspends media when Android hides its window.
-                            super.onWindowVisibilityChanged(if (isActive && !silent && koinPlayer.prefs.backgroundPlay) View.VISIBLE else visibility)
+                            super.onWindowVisibilityChanged(if (isActive && !silent) View.VISIBLE else visibility)
                         }
                     }.apply {
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -576,7 +589,7 @@ internal fun BrowserPage(
                         // QuickTube never sees passwords.
                         if (!silent) addJavascriptInterface(object {
                             @JavascriptInterface
-                            fun enabled(): Boolean = isActive && koinPlayer.prefs.backgroundPlay
+                            fun enabled(): Boolean = isActive
                         }, "QtPlayback")
                         // Run the detector and playback policy in every frame from the very start.
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -599,7 +612,7 @@ internal fun BrowserPage(
                                         playing = v.optBoolean("p"), currentTime = v.optDouble("t", 0.0), duration = v.optDouble("d", -1.0),
                                         muted = v.optBoolean("m"), loop = v.optBoolean("l"), width = v.optDouble("w", 0.0),
                                         viewportWidth = v.optDouble("vw", 0.0), poster = v.optString("po").ifBlank { null },
-                                        link = v.optString("k").ifBlank { null },
+                                        link = v.optString("k").ifBlank { null }, isAudio = v.optBoolean("a"),
                                     )
                                 }
                                 val title = o.optString("t").ifBlank { null }
@@ -768,22 +781,29 @@ internal fun BrowserPage(
 
     // The repository loads saved lists first and persists update attempts to enforce the daily limit.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) { vm.refreshAdBlock() }
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { if (active) webView?.onResume() }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        if (active) webView?.let { view ->
+            view.onResume()
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(view, silent)
+        }
+    }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
-        // onPause alone does not pause HTML media. Do not pause global timers: other WebViews may be playing.
-        if (!active || !silent && !koinPlayer.prefs.backgroundPlay) {
+        // Keep the page alive until ON_STOP; opening a permission dialog or sign-in must not transfer playback.
+        if (!active) {
+            handoffPlayback()
             webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
             webView?.onPause()
         }
     }
-    // Leaving the browser or the app keeps the sessions too.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        handoffPlayback()
         CookieManager.getInstance().flush()
         webView?.saveState(navigationState)
         saveNavigation(Bundle(navigationState))
     }
     DisposableEffect(Unit) {
         onDispose {
+            handoffPlayback()
             signInWindows.close()
             webView?.webChromeClient?.onHideCustomView()
             CookieManager.getInstance().flush()

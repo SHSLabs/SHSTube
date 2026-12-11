@@ -39,14 +39,11 @@ class GalleryPlayerActivity : ComponentActivity() {
 
     private val pipListener = androidx.core.util.Consumer<androidx.core.app.PictureInPictureModeChangedInfo> {
         PipState.galleryVisible.value = it.isInPictureInPictureMode || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-        // Closing the floating window hides the picture; background playback still follows the player's setting.
+        // Closing the floating window removes only its surface; the service keeps the audio playing.
         if (!it.isInPictureInPictureMode && lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED) {
-            if (ownsPlayback() && !player.state.value.audioOnly && !player.prefs.backgroundPlay) player.pause()
             finishAndRemoveTask()
         }
     }
-
-    private fun ownsPlayback() = player.state.value.current?.id?.startsWith("gallery:") == true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,9 +86,7 @@ class GalleryPlayerActivity : ComponentActivity() {
         super.onStop()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
         PipState.galleryVisible.value = inPip
-        // Leaving the screen keeps the service-owned queue. Only an explicit background-play opt-out pauses video.
-        if (ownsPlayback() && !inPip && !isChangingConfigurations &&
-            !player.state.value.audioOnly && !player.prefs.backgroundPlay) player.pause()
+        // The service owns playback; stopping this activity only changes video-surface visibility.
     }
 
     override fun onDestroy() {

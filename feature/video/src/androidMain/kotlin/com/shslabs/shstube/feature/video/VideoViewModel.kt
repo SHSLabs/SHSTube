@@ -194,7 +194,7 @@ class VideoViewModel(
         load(page, startPlayback = false)
     }
 
-    /** Switches to audio-only so playback continues after leaving the screen. */
+    /** Selects audio-only decoding; background continuation does not depend on this option. */
     fun playInBackground() {
         val d = (details.value as? LoadState.Success)?.data ?: return
         backgroundMode = true
@@ -241,5 +241,5 @@ class VideoViewModel(
         }
     }
 
-    // Playback belongs to the service; MainActivity enforces Background play when the app leaves.
+    // Playback belongs to the service and continues independently of this page's lifecycle.
 }

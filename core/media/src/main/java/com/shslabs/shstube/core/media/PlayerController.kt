@@ -49,6 +49,8 @@ data class PlayItem(
     val historyKey: String? = null,
     /** Captions to show from the start (WebVTT, or SRT for a ".srt" address). */
     val subtitleUri: String? = null,
+    /** Browser request context, scoped to this item's HTTP source rather than global player defaults. */
+    val httpHeaders: Map<String, String> = emptyMap(),
 ) {
     val resumeKey: String get() = historyKey ?: id
 }
@@ -584,7 +586,10 @@ class PlayerController(
             .setRequestMetadata(
                 MediaItem.RequestMetadata.Builder()
                     .setMediaUri(uri)
-                    .setExtras(PlaybackService.extras(id, isVideo, audioUri, subtitleUri))
+                    .setExtras(PlaybackService.extras(id, isVideo, audioUri, subtitleUri, sourceUri = historyKey ?: this.uri).apply {
+                        if (httpHeaders.isNotEmpty()) putString(BrowserPlaybackDataSource.EXTRA_HTTP_HEADERS,
+                            BrowserPlaybackDataSource.rememberHeaders(this@toMediaItem.uri, httpHeaders))
+                    })
                     .build(),
             )
             .setMediaMetadata(

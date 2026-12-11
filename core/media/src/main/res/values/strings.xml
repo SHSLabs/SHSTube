@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="playback_notification_channel">Media playback</string>
+    <string name="playback_notification_header">SHS Tube • %1$s</string>
+    <string name="playback_previous">Previous</string>
+    <string name="playback_play">Play</string>
+    <string name="playback_pause">Pause</string>
+    <string name="playback_next">Next</string>
+    <string name="playback_stop">Stop</string>
+    <string name="playback_expand">Expand playback controls</string>
+    <string name="playback_collapse">Collapse playback controls</string>
+    <string name="playback_seek_to">Seek to %1$s</string>
+    <string name="playback_local_source">On this device</string>
+    <string name="playback_unknown_duration">--:--</string>
 </resources>

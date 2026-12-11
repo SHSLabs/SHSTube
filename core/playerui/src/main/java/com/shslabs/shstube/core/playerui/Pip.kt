@@ -24,6 +24,8 @@ import kotlin.math.roundToInt
 object PipState {
     /** A screen in the main activity shows a playing video: leaving the app should keep it going in picture-in-picture. */
     val wanted = MutableStateFlow(false)
+    /** Transfers a browser fullscreen element to the session before the native floating activity opens. */
+    var browserHandoff: (() -> Boolean)? = null
     /** A screen in the main activity shows a video that is playing (whatever the picture-in-picture setting says). */
     val videoOnScreen = MutableStateFlow(false)
     /** That video's width / height, 0 when unknown. */
