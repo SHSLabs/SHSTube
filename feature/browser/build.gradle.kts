@@ -8,4 +8,5 @@ dependencies {
     implementation(projects.core.playerui)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.webkit)
+    implementation(libs.androidx.datastore.preferences)
 }

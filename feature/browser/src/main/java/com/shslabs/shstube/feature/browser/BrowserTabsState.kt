@@ -11,11 +11,24 @@ data class BrowserTab(
     val title: String = "",
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
+    val groupId: String? = null,
+    val incognito: Boolean = false,
+)
+
+@Serializable
+data class BrowserTabGroup(
+    val id: String,
+    val title: String,
+    val updatedAt: Long = System.currentTimeMillis(),
 )
 
 data class BrowserTabsState(
     val tabs: List<BrowserTab> = emptyList(),
     val selectedId: String? = null,
+    val groups: List<BrowserTabGroup> = emptyList(),
+    val closedTabs: List<BrowserTab> = emptyList(),
+    val loading: Boolean = false,
+    val storageError: String? = null,
 ) {
     val selected: BrowserTab? get() = tabs.firstOrNull { it.id == selectedId }
 

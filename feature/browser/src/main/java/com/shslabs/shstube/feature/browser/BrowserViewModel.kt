@@ -81,7 +81,9 @@ class BrowserViewModel(
 
     fun refreshAdBlock() = viewModelScope.launch { adBlock.refreshIfDue() }
 
-    suspend fun setSiteAllowed(siteUrl: String, allowed: Boolean) = adBlock.setAllowed(siteUrl, allowed)
+    suspend fun setSiteAllowed(siteUrl: String, allowed: Boolean) {
+        if (!privateSession) adBlock.setAllowed(siteUrl, allowed)
+    }
 
     /** Called on WebView's request thread; only reads immutable state and the filter snapshot. */
     fun shouldBlockRequest(url: String, headers: Map<String, String>, isMainFrame: Boolean, mediaCandidate: Boolean): Boolean {
@@ -100,6 +102,8 @@ class BrowserViewModel(
 
     /** The WebView's own User-Agent; media servers often check it matches the session's cookies. */
     var userAgent: String? = null
+    var privateSession = false
+    var cookieLookup: (String) -> String? = { android.webkit.CookieManager.getInstance().getCookie(it) }
 
     val bookmarked = combine(currentUrl, repo.state) { url, library -> library.bookmarks.any { it.url == url } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -121,7 +125,7 @@ class BrowserViewModel(
             if (page.scheme == "http" || page.scheme == "https") page.encodedAuthority?.let { put("Origin", "${page.scheme}://$it") }
         }
         userAgent?.let { put("User-Agent", it) }
-        android.webkit.CookieManager.getInstance().getCookie(mediaUrl)?.let { put("Cookie", it) }
+        cookieLookup(mediaUrl)?.let { put("Cookie", it) }
     }
 
     fun onPageStarted(url: String) {
@@ -204,7 +208,7 @@ class BrowserViewModel(
 
     /** One coordinated reader attempt per document/session; generic fallback never repeats a failed pair. */
     private suspend fun openInstagram(url: String, allowPageFetch: Boolean = true): Boolean = instagramLock.withLock {
-        if (!active || !InstagramReader.isSupportedUrl(url)) return@withLock false
+        if (!active || privateSession || !InstagramReader.isSupportedUrl(url)) return@withLock false
         if (instagramOpened == url) return@withLock true
         instagramResult?.takeIf { it.first == url && System.currentTimeMillis() - instagramResultAt < 120_000 }?.let {
             sheet.openDirect(it.second)
@@ -359,7 +363,7 @@ class BrowserViewModel(
     private var autoDone = false
 
     private fun maybeAutoDownload() {
-        if (!active || !autoDownload || autoDone) return
+        if (privateSession || !active || !autoDownload || autoDone) return
         val s = _ui.value
         // An Instagram post is read from the post itself (onPageFinished); the video detection is its fallback.
         if (InstagramReader.isSupportedUrl(s.url) && instagramFailed != s.url) return
@@ -369,11 +373,14 @@ class BrowserViewModel(
         downloadPlaying(isNativePage = false)
     }
 
-    fun toggleBookmark() = viewModelScope.launch { repo.toggleBookmark(_ui.value.title, _ui.value.url) }
+    fun toggleBookmark() = viewModelScope.launch {
+        if (!privateSession) repo.toggleBookmark(_ui.value.title, _ui.value.url)
+    }
     fun reloadLibrary() = viewModelScope.launch { repo.load() }
 
     /** Download button: native extraction for supported pages, otherwise the video that is playing. */
     fun download(isNativePage: Boolean) {
+        if (privateSession) return
         val s = _ui.value
         if (InstagramReader.isSupportedUrl(s.url)) {
             // A manual tap is an explicit retry (possibly after sign-in), unlike automatic detection callbacks.
@@ -420,8 +427,9 @@ class BrowserViewModel(
             ))
             return
         }
-        if (isNativePage || main == null && declared == null) {
-            sheet.open(s.url)
+        if ((isNativePage && !privateSession) || (main == null && declared == null)) {
+            // The shared site extractor reads the normal profile. Private pages use only in-page media.
+            if (!privateSession) sheet.open(s.url)
             return
         }
         val direct = main?.sources?.filter { it.startsWith("http") }?.distinct().orEmpty()
@@ -450,6 +458,7 @@ class BrowserViewModel(
     }
 
     fun downloadFile(url: String, mime: String?, fileName: String?) {
+        if (privateSession) return
         val m = mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: WebMediaFinder.mimeFor(url)
         val ext = fileName?.substringAfterLast('.', "")?.takeIf { it.length in 2..5 } ?: WebMediaFinder.extFor(m)
         sheet.openDirect(

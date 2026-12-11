@@ -29,7 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import com.shslabs.shstube.core.designsystem.spacing
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
@@ -46,12 +46,13 @@ internal fun browserUserAgent(webViewUa: String): String =
 
 /** Settings both the page and a sign-in window share: same identity, same cookies (so a sign-in sticks). */
 @SuppressLint("SetJavaScriptEnabled")
-internal fun WebView.applyBrowserSettings() {
+internal fun WebView.applyBrowserSettings(privateProfileName: String? = null) {
+    BrowserPrivateSessions.attach(this, privateProfileName)
     settings.javaScriptEnabled = true
     settings.domStorageEnabled = true
     settings.userAgentString = browserUserAgent(settings.userAgentString)
-    CookieManager.getInstance().setAcceptCookie(true)
-    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+    BrowserPrivateSessions.cookies(this, privateProfileName).setAcceptCookie(true)
+    BrowserPrivateSessions.cookies(this, privateProfileName).setAcceptThirdPartyCookies(this, true)
     // Without the app's package in X-Requested-With, sign-in pages see an ordinary browser.
     if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
         WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
@@ -74,7 +75,11 @@ internal fun isSignInUrl(url: String): Boolean {
  * shares the page's cookies, so the sign-in stays after the app is closed. Anything else (an ad pop-up) is closed
  * as soon as its address shows it isn't a sign-in.
  */
-internal class SignInWindows(private val context: Context, private val onChange: (WebView?) -> Unit) {
+internal class SignInWindows(
+    private val context: Context,
+    private val privateProfileName: String? = null,
+    private val onChange: (WebView?) -> Unit,
+) {
     var current: WebView? = null
         private set
 
@@ -84,7 +89,7 @@ internal class SignInWindows(private val context: Context, private val onChange:
         close()
         val window = WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            applyBrowserSettings()
+            applyBrowserSettings(privateProfileName)
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.javaScriptCanOpenWindowsAutomatically = true
             webChromeClient = object : WebChromeClient() {
@@ -104,7 +109,7 @@ internal class SignInWindows(private val context: Context, private val onChange:
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = !request.url.toString().startsWith("http")
 
                 override fun onPageFinished(view: WebView, url: String) {
-                    CookieManager.getInstance().flush()
+                    if (privateProfileName == null) CookieManager.getInstance().flush()
                 }
             }
         }
@@ -118,9 +123,14 @@ internal class SignInWindows(private val context: Context, private val onChange:
     fun close() {
         val w = current ?: return
         current = null
-        CookieManager.getInstance().flush()
+        if (privateProfileName == null) CookieManager.getInstance().flush()
         onChange(null)
-        w.post { w.stopLoading(); w.destroy() }
+        // View.post can wait forever once the overlay has detached from its window.
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            w.stopLoading()
+            (w.parent as? ViewGroup)?.removeView(w)
+            try { w.destroy() } finally { BrowserPrivateSessions.release(privateProfileName) }
+        }
     }
 }
 
@@ -130,9 +140,9 @@ internal fun SignInOverlay(window: WebView, onClose: () -> Unit) {
     var title by remember(window) { mutableStateOf(Urls.host(window.url.orEmpty()).orEmpty()) }
     BackHandler { if (window.canGoBack()) window.goBack() else onClose() }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xs, vertical = MaterialTheme.spacing.xs), verticalAlignment = Alignment.CenterVertically) {
             QtIconButton(QtIcons.Close, "Close sign-in", onClose)
-            Column(Modifier.padding(start = 4.dp)) {
+            Column(Modifier.padding(start = MaterialTheme.spacing.xs)) {
                 Text("Sign in", style = MaterialTheme.typography.titleMedium)
                 if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

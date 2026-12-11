@@ -27,33 +27,21 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,33 +54,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.shslabs.shstube.core.common.Format
 import com.shslabs.shstube.core.common.Urls
-import com.shslabs.shstube.core.designsystem.MonoTextStyle
 import com.shslabs.shstube.core.designsystem.MotionTokens
 import com.shslabs.shstube.core.designsystem.PillButton
-import com.shslabs.shstube.core.designsystem.QtDepth
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.playerui.PipState
@@ -282,7 +256,17 @@ internal fun BrowserPage(
     onNewTab: (String) -> Unit,
     tabCount: Int,
     onShowTabs: () -> Unit,
-    onCloseAllTabs: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenHelp: () -> Unit,
+    onIncognito: () -> Unit,
+    incognitoSupported: Boolean,
+    onGroup: () -> Unit,
+    onRecentTabs: () -> Unit,
+    onDeleteData: () -> Unit,
+    onWebView: (WebView?) -> Unit,
+    isTabOpen: () -> Boolean,
+    privateProfileName: String? = null,
 ) {
     val vm = koinViewModel<BrowserViewModel>(key = stateKey, viewModelStoreOwner = viewModelOwner)
     val fetcher = remember { PageFetcher() }
@@ -290,7 +274,8 @@ internal fun BrowserPage(
         vm.autoDownload = autoDownload
         vm.pageFetch = fetcher::fetch
         vm.apiFetch = fetcher::fetchWith
-        vm.recordHistory = !silent
+        vm.recordHistory = !silent && privateProfileName == null
+        vm.privateSession = privateProfileName != null
         vm.active = active
         true
     }
@@ -325,17 +310,28 @@ internal fun BrowserPage(
         }
     }
     var menu by remember { mutableStateOf(false) }
+    var siteControls by remember { mutableStateOf(false) }
+    var finding by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findResult by remember { mutableStateOf("") }
+    var readingText by remember { mutableStateOf<String?>(null) }
+    var documentVersion by remember { mutableStateOf(0L) }
+    var readingRequest by remember { mutableStateOf(0L) }
+    var desktop by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var mobileUserAgent by remember { mutableStateOf<String?>(null) }
+    val webViewCallback by rememberUpdatedState(onWebView)
     var savingSiteAllowance by remember { mutableStateOf(false) }
     var customView by remember { mutableStateOf<View?>(null) }
     // "Continue with Google/Facebook…" opens its sign-in page in a window of its own, shown over the page.
     var signIn by remember { mutableStateOf<WebView?>(null) }
-    val signInWindows = remember { SignInWindows(context) { signIn = it } }
+    val signInWindows = remember(privateProfileName) { SignInWindows(context, privateProfileName) { signIn = it } }
     val openVideo by rememberUpdatedState(onOpenVideo)
     val isActive by rememberUpdatedState(active)
     val newTab by rememberUpdatedState(onNewTab)
     val saveNavigation by rememberUpdatedState(onSaveNavigation)
+    val tabStillOpen by rememberUpdatedState(isTabOpen)
     fun handoffPlayback(): Boolean {
-        if (silent || !vm.continueInBackground()) return false
+        if (!tabStillOpen() || silent || !vm.continueInBackground()) return false
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) webView?.let { WebViewCompat.setAudioMuted(it, true) }
         webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
         return true
@@ -356,6 +352,10 @@ internal fun BrowserPage(
         else {
             editing = false
             menu = false
+            siteControls = false
+            finding = false
+            readingRequest++
+            readingText = null
             signInWindows.close()
             webView?.webChromeClient?.onHideCustomView()
             webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
@@ -382,12 +382,14 @@ internal fun BrowserPage(
         com.shslabs.shstube.core.extractor.BilibiliReader.videoId(ui.url) != null
     // Only when the user is on a video and it is playing — never on listing/home pages.
     // Instagram posts offer their photos too, so the button shows before (or without) any video playing.
-    val canDownload = isNative || ui.mainVideo != null || ui.pageMedia != null ||
-        com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(ui.url)
+    val canDownload = privateProfileName == null && (isNative ||
+        com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(ui.url) || ui.mainVideo != null || ui.pageMedia != null)
 
     BackHandler(enabled = active) {
         when {
             customView != null -> webView?.webChromeClient?.onHideCustomView()
+            readingText != null -> readingText = null
+            finding -> { finding = false; webView?.clearMatches() }
             editing -> editing = false
             webView?.canGoBack() == true -> { handoffPlayback(); webView?.goBack() }
             else -> { handoffPlayback(); onClose() }
@@ -403,156 +405,102 @@ internal fun BrowserPage(
         }
     }
 
+    fun sharePage() {
+        if (!BrowserLibraryStore.isWebPage(ui.url)) {
+            Toast.makeText(context, "Open a web page before sharing", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, ui.url), "Share page"))
+        }.onFailure { Toast.makeText(context, "No sharing app available", Toast.LENGTH_SHORT).show() }
+    }
+
+    fun handleAction(action: BrowserAction) {
+        when (action) {
+            BrowserAction.Back -> { handoffPlayback(); webView?.goBack() }
+            BrowserAction.Forward -> webView?.goForward()
+            BrowserAction.Bookmark -> vm.toggleBookmark()
+            BrowserAction.Download -> vm.download(isNative)
+            BrowserAction.Reload -> webView?.reload()
+            BrowserAction.NewTab -> openBlankTab()
+            BrowserAction.Incognito -> onIncognito()
+            BrowserAction.Group -> onGroup()
+            BrowserAction.History -> onOpenHistory()
+            BrowserAction.DeleteData -> onDeleteData()
+            BrowserAction.SiteControls -> siteControls = true
+            BrowserAction.Downloads -> onOpenDownloads()
+            BrowserAction.Bookmarks -> onOpenBookmarks()
+            BrowserAction.RecentTabs -> onRecentTabs()
+            BrowserAction.Share -> sharePage()
+            BrowserAction.Find -> { finding = true; findQuery = ""; findResult = "" }
+            BrowserAction.Translate -> Unit
+            BrowserAction.Reading -> webView?.let { view ->
+                val requestedUrl = view.url
+                val requestedDocument = documentVersion
+                val request = ++readingRequest
+                view.evaluateJavascript(
+                    "(function(){var n=document.querySelector('article,main,[role=main]')||document.body;return n?n.innerText.slice(0,150000):'';})()"
+                ) { quoted ->
+                    if (isActive && tabStillOpen() && webView === view && view.url == requestedUrl &&
+                        documentVersion == requestedDocument && readingRequest == request) {
+                        val text = runCatching { org.json.JSONArray("[$quoted]").getString(0) }.getOrDefault("")
+                        if (text.isBlank()) Toast.makeText(context, "No readable text on this page", Toast.LENGTH_SHORT).show()
+                        else readingText = text
+                    }
+                }
+            }
+            BrowserAction.Shortcut -> createBrowserShortcut(context, ui.url, ui.title)
+            BrowserAction.Desktop -> {
+                desktop = !desktop
+                webView?.let { view ->
+                    view.settings.userAgentString = if (desktop) DESKTOP_USER_AGENT else mobileUserAgent
+                    vm.userAgent = view.settings.userAgentString
+                    view.reload()
+                }
+            }
+            BrowserAction.Settings -> onOpenSettings()
+            BrowserAction.Help -> onOpenHelp()
+            BrowserAction.CloseTab -> onClose()
+            BrowserAction.BulkDownload -> if (privateProfileName == null) webView?.evaluateJavascript(COLLECT_LINKS_JS) { result ->
+                val links = runCatching {
+                    val arr = org.json.JSONArray(org.json.JSONTokener(result).nextValue() as String)
+                    (0 until arr.length()).map { arr.getString(it) }
+                }.getOrDefault(emptyList()).filter { Urls.namesOneMedia(it) }.distinct()
+                if (links.isEmpty()) Toast.makeText(context, "No videos or posts found on this page", Toast.LENGTH_SHORT).show()
+                else onBulk?.invoke(ui.title.substringBefore(" | ").substringBefore(" - ").trim().take(60), links)
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xs), verticalAlignment = Alignment.CenterVertically) {
-                if (editing) {
-                    TextField(
-                        address, { address = it }, Modifier.weight(1f)
-                            .border(QtDepth.Border, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-                            .focusRequester(addressFocus).semantics { contentDescription = "Search or enter web address" }, singleLine = true,
-                        placeholder = { Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        textStyle = MonoTextStyle,
-                        shape = MaterialTheme.shapes.medium,
-                        colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = {
-                            val t = address.text.trim()
-                            if (t.isNotEmpty()) webView?.loadUrl(if (Urls.looksLikeUrl(t)) Urls.normalize(t) else Urls.googleSearch(t))
-                            editing = false
-                        }),
-                    )
-                } else {
-                    Row(
-                        Modifier.weight(1f).padding(vertical = MaterialTheme.spacing.sm).clip(MaterialTheme.shapes.medium)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(QtDepth.Border, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-                            .clickable(onClickLabel = "Search or edit address") {
-                                val currentAddress = ui.url.takeUnless { it == "about:blank" }.orEmpty()
-                                address = androidx.compose.ui.text.input.TextFieldValue(currentAddress, androidx.compose.ui.text.TextRange(0, currentAddress.length))
-                                editing = true
-                            }
-                            .heightIn(min = MaterialTheme.spacing.xxxxxl).padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(when { ui.url == "about:blank" -> QtIcons.Search; ui.url.startsWith("https") -> QtIcons.Lock; else -> QtIcons.Public },
-                            null, Modifier.size(MaterialTheme.spacing.xl), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            if (ui.url == "about:blank") "Search or enter address" else ui.url.removePrefix("https://").removePrefix("http://").trimEnd('/'),
-                            Modifier.weight(1f).padding(start = MaterialTheme.spacing.sm), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MonoTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                IconButton(onClick = ::openBlankTab) { Icon(QtIcons.Add, "Open new tab") }
-                IconButton(onClick = { editing = false; focusManager.clearFocus(); onShowTabs() },
-                    modifier = Modifier.semantics { contentDescription = "Switch tabs, $tabCount open tabs" }) {
-                    BadgedBox(badge = {
-                        Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
-                            Text(tabCount.toString(), style = MonoTextStyle, modifier = Modifier.clearAndSetSemantics { })
-                        }
-                    }) { Icon(QtIcons.ContentCopy, null) }
-                }
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(QtIcons.MoreVert, "Browser menu") }
-                    DropdownMenu(menu, { menu = false }, tonalElevation = QtDepth.Elevation, shadowElevation = QtDepth.Elevation) {
-                        DropdownMenuItem(text = { Text("New tab") }, leadingIcon = { Icon(QtIcons.Add, null) },
-                            onClick = { menu = false; openBlankTab() })
-                        DropdownMenuItem(text = { Text("Close tab") }, leadingIcon = { Icon(QtIcons.Close, null) },
-                            onClick = { menu = false; onClose() })
-                        DropdownMenuItem(text = { Text("Close all tabs") }, leadingIcon = { Icon(QtIcons.Delete, null) },
-                            onClick = { menu = false; onCloseAllTabs() })
-                        DropdownMenuItem(text = { Text("Reload") }, leadingIcon = { Icon(QtIcons.Refresh, null) },
-                            onClick = { menu = false; webView?.reload() })
-                        DropdownMenuItem(text = { Text("Open in browser") }, leadingIcon = { Icon(QtIcons.Language, null) }, onClick = {
-                            menu = false
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ui.url))) }
-                        })
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(if (savingSiteAllowance) "Saving site preference…" else "Block ads and trackers on this site")
-                                    val status = when {
-                                        adBlock.loading -> "Loading filter lists…"
-                                        adBlock.updating -> "Updating filter lists…"
-                                        adBlock.updateFailed && adBlock.ruleCount > 0 -> "Using saved filter lists"
-                                        adBlock.updateFailed -> "Filter lists unavailable"
-                                        else -> null
-                                    }
-                                    if (status != null) Text(status, style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            },
-                            leadingIcon = { Icon(QtIcons.Shield, null) },
-                            trailingIcon = { Checkbox(checked = adBlockEnabled, onCheckedChange = null) },
-                            enabled = canAllowSite && !savingSiteAllowance,
-                            modifier = Modifier.semantics(mergeDescendants = true) {
-                                role = Role.Checkbox
-                                toggleableState = ToggleableState(adBlockEnabled)
-                            },
-                            onClick = {
-                                val siteUrl = ui.url
-                                val allow = adBlockEnabled
-                                val view = webView
-                                menu = false
-                                savingSiteAllowance = true
-                                scope.launch {
-                                    try {
-                                        vm.setSiteAllowed(siteUrl, allow)
-                                        if (vm.ui.value.url == siteUrl && webView === view) view?.reload()
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        Toast.makeText(context, "Could not save site preference", Toast.LENGTH_SHORT).show()
-                                    } finally {
-                                        savingSiteAllowance = false
-                                    }
-                                }
-                            },
-                        )
-                        libraryError?.let { error ->
-                            DropdownMenuItem(text = { Text("$error. Retry") }, leadingIcon = { Icon(QtIcons.Refresh, null) },
-                                onClick = { menu = false; vm.reloadLibrary() })
-                        }
-                        DropdownMenuItem(enabled = BrowserLibraryStore.isWebPage(ui.url), text = { Text(if (saved) "Remove bookmark" else "Bookmark page") }, leadingIcon = {
-                            Icon(if (saved) QtIcons.Bookmark else QtIcons.BookmarkBorder, null)
-                        }, onClick = { vm.toggleBookmark(); menu = false })
-                        if (onBulk != null) DropdownMenuItem(text = { Text("Download all on this page") }, leadingIcon = { Icon(QtIcons.Checklist, null) }, onClick = {
-                            menu = false
-                            // Every post the page lists (a profile's grid, a feed, a playlist), one link each: a bulk download.
-                            webView?.evaluateJavascript(COLLECT_LINKS_JS) { result ->
-                                val links = runCatching {
-                                    val arr = org.json.JSONArray(org.json.JSONTokener(result).nextValue() as String)
-                                    (0 until arr.length()).map { arr.getString(it) }
-                                }.getOrDefault(emptyList()).filter { Urls.namesOneMedia(it) }.distinct()
-                                if (links.isEmpty()) Toast.makeText(context, "No videos or posts found on this page", Toast.LENGTH_SHORT).show()
-                                else onBulk(ui.title.substringBefore(" | ").substringBefore(" - ").trim().take(60), links)
-                            }
-                        })
-                        DropdownMenuItem(text = { Text("Bookmarks") }, leadingIcon = { Icon(QtIcons.Collections, null) },
-                            onClick = { menu = false; onOpenBookmarks() })
-                        DropdownMenuItem(text = { Text("History") }, leadingIcon = { Icon(QtIcons.History, null) },
-                            onClick = { menu = false; onOpenHistory() })
-                        DropdownMenuItem(text = { Text("Copy link") }, leadingIcon = { Icon(QtIcons.ContentCopy, null) }, onClick = {
-                            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("url", ui.url))
-                            menu = false
-                        })
-                        DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(QtIcons.Share, null) }, onClick = {
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ui.url), "Share"))
-                            menu = false
-                        })
-                    }
-                }
+            if (privateProfileName != null) Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal = MaterialTheme.spacing.lg, vertical = MaterialTheme.spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(QtIcons.Shield, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text("Incognito · cleared when all private tabs close", Modifier.padding(start = MaterialTheme.spacing.sm),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.labelMedium)
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { handoffPlayback(); webView?.goBack() }, enabled = ui.canGoBack) { Icon(QtIcons.ArrowBack, "Go back") }
-                IconButton(onClick = { webView?.goForward() }, enabled = ui.canGoForward) {
-                    Icon(QtIcons.ArrowBack, "Go forward", Modifier.rotate(180f))
-                }
-                IconButton(onClick = { vm.toggleBookmark() }, enabled = BrowserLibraryStore.isWebPage(ui.url)) {
-                    Icon(if (saved) QtIcons.Bookmark else QtIcons.BookmarkBorder, if (saved) "Remove bookmark" else "Bookmark current page")
-                }
-            }
+            BrowserAddressBar(editing = editing, address = address, url = ui.url, focusRequester = addressFocus,
+                onAddress = { address = it }, onEdit = {
+                    val current = ui.url.takeUnless { it == "about:blank" }.orEmpty()
+                    address = androidx.compose.ui.text.input.TextFieldValue(current, androidx.compose.ui.text.TextRange(0, current.length))
+                    editing = true
+                }, onCancel = { editing = false }, onGo = {
+                    val text = address.text.trim()
+                    if (text.isNotEmpty()) {
+                        handoffPlayback()
+                        webView?.loadUrl(if (Urls.looksLikeUrl(text)) Urls.normalize(text) else Urls.googleSearch(text))
+                    }
+                    editing = false
+                }, onBack = { handoffPlayback(); if (ui.canGoBack) webView?.goBack() else onClose() },
+                onSiteControls = { siteControls = true }, onShare = ::sharePage)
+            if (finding) BrowserFindBar(findQuery, findResult,
+                onQuery = { findQuery = it; if (it.isBlank()) { webView?.clearMatches(); findResult = "" } else webView?.findAllAsync(it) },
+                onPrevious = { webView?.findNext(false) }, onNext = { webView?.findNext(true) },
+                onClose = { finding = false; webView?.clearMatches() })
             if (ui.progress in 1..99 && ui.pageError == null) LinearProgressIndicator(progress = { ui.progress / 100f }, modifier = Modifier.fillMaxWidth())
             ui.pageError?.let { error ->
                 Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg)) {
@@ -575,7 +523,13 @@ internal fun BrowserPage(
                         }
                     }.apply {
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                        applyBrowserSettings()
+                        applyBrowserSettings(privateProfileName)
+                        vm.cookieLookup = { url -> BrowserPrivateSessions.cookies(this, privateProfileName).getCookie(url) }
+                        mobileUserAgent = settings.userAgentString
+                        if (desktop) settings.userAgentString = DESKTOP_USER_AGENT
+                        setFindListener { index, count, complete ->
+                            if (complete && finding && findQuery.isNotBlank()) findResult = if (count == 0) "No matches" else "${index + 1} of $count"
+                        }
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.loadWithOverviewMode = true
                         settings.useWideViewPort = true
@@ -658,7 +612,13 @@ internal fun BrowserPage(
                                 if (request.isForMainFrame) vm.onPageError(request.url.toString(), "This page returned HTTP ${response.statusCode}.")
                             }
 
-                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = run { vm.onPageStarted(url); updateNavigation(view) }
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                documentVersion++
+                                readingRequest++
+                                readingText = null
+                                vm.onPageStarted(url)
+                                updateNavigation(view)
+                            }
 
                             override fun onPageFinished(view: WebView, url: String) {
                                 if (view.url != url) return
@@ -666,7 +626,7 @@ internal fun BrowserPage(
                                 updateNavigation(view)
                                 // The WebView writes cookies to disk only every ~30 s: a sign-in followed by closing the app
                                 // (swiped away, killed in the background) would be lost. Save them as soon as a page is in.
-                                CookieManager.getInstance().flush()
+                                if (privateProfileName == null) CookieManager.getInstance().flush()
                                 if (!silent) view.evaluateJavascript(BACKGROUND_PLAY_JS, null)
                                 if (silent) view.evaluateJavascript(SILENT_JS, null)
                                 view.evaluateJavascript(SNIFF_JS, null)
@@ -680,7 +640,7 @@ internal fun BrowserPage(
                                 updateNavigation(view)
                                 view.postDelayed({ if (view.url == url) grabHtml(view, vm) }, 1500)
                                 // Same as the original app: tapping a YouTube video opens the native video page.
-                                if (YT_WATCH.containsMatchIn(url) && !url.contains("/shorts/")) {
+                                if (privateProfileName == null && YT_WATCH.containsMatchIn(url) && !url.contains("/shorts/")) {
                                     view.post {
                                         if (isActive) {
                                             openVideo(url)
@@ -739,7 +699,7 @@ internal fun BrowserPage(
                             }
                         }
                         // The invisible page behind the share sheet never offers files (an ad could trigger one).
-                        if (!silent) setDownloadListener { url, ua, disposition, mime, _ ->
+                        if (!silent && privateProfileName == null) setDownloadListener { url, _, disposition, mime, _ ->
                             if (isActive) vm.downloadFile(url, mime, URLUtil.guessFileName(url, disposition, mime))
                         }
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(this, silent || !isActive)
@@ -750,6 +710,7 @@ internal fun BrowserPage(
                             updateNavigation(this)
                         }
                         webView = this
+                        webViewCallback(this)
                     }
                 },
             )
@@ -773,7 +734,61 @@ internal fun BrowserPage(
                     PillButton("Download", { vm.download(isNative) }, icon = QtIcons.Download)
                 }
             }
+            if (!silent) BrowserBottomBar(tabCount,
+                onHome = { handoffPlayback(); webView?.loadUrl("about:blank") }, onNew = ::openBlankTab,
+                onTabs = { editing = false; focusManager.clearFocus(); onShowTabs() }) {
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(QtIcons.MoreVert, "Browser menu") }
+                    BrowserOverflowMenu(menu, { menu = false }, ui, saved, canDownload, desktop,
+                        onBulk != null && privateProfileName == null,
+                        incognitoSupported, privateProfileName != null, ::handleAction)
+                }
+            }
             Spacer(Modifier.navigationBarsPadding())
+        }
+        readingText?.let { BrowserReadingPane(ui.title, it) { readingText = null } }
+        if (siteControls) BrowserInfoDialog("Site controls", { siteControls = false }) {
+            Column {
+                Text(Urls.host(ui.url) ?: "No website open", style = MaterialTheme.typography.titleSmall)
+                Text(if (ui.url.startsWith("https://")) "Connection uses HTTPS" else "This page does not use HTTPS",
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = MaterialTheme.spacing.sm))
+                val status = when {
+                    adBlock.loading -> "Loading filter lists…"
+                    adBlock.updating -> "Updating filter lists…"
+                    adBlock.updateFailed && adBlock.ruleCount > 0 -> "Using saved filter lists"
+                    adBlock.updateFailed -> "Filter lists unavailable"
+                    else -> "Ad and tracker filtering"
+                }
+                Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Block ads and trackers", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Checkbox(adBlockEnabled, enabled = privateProfileName == null && canAllowSite && !savingSiteAllowance, onCheckedChange = {
+                        val siteUrl = ui.url
+                        val view = webView
+                        savingSiteAllowance = true
+                        scope.launch {
+                            try {
+                                vm.setSiteAllowed(siteUrl, adBlockEnabled)
+                                if (vm.ui.value.url == siteUrl && webView === view) view?.reload()
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { Toast.makeText(context, "Could not save site preference", Toast.LENGTH_SHORT).show() }
+                            finally { savingSiteAllowance = false }
+                        }
+                    })
+                }
+                if (privateProfileName != null) Text("Downloads, bookmarks, shortcuts, and saved site preferences are unavailable in Incognito.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = MaterialTheme.spacing.sm))
+                libraryError?.let { error ->
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { vm.reloadLibrary() }) { Text("Retry saved library") }
+                }
+                TextButton(onClick = { context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("url", ui.url)) }) { Text("Copy link") }
+                TextButton(onClick = {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ui.url))) }
+                        .onFailure { Toast.makeText(context, "No browser available", Toast.LENGTH_SHORT).show() }
+                }, enabled = canAllowSite) { Text("Open in external browser") }
+            }
         }
         // Closed by hand: the page reloads so a sign-in that finished in the window shows.
         signIn?.let { w -> SignInOverlay(w, onClose = { signInWindows.close(); webView?.reload() }) }
@@ -797,7 +812,7 @@ internal fun BrowserPage(
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
         handoffPlayback()
-        CookieManager.getInstance().flush()
+        if (privateProfileName == null) CookieManager.getInstance().flush()
         webView?.saveState(navigationState)
         saveNavigation(Bundle(navigationState))
     }
@@ -806,18 +821,20 @@ internal fun BrowserPage(
             handoffPlayback()
             signInWindows.close()
             webView?.webChromeClient?.onHideCustomView()
-            CookieManager.getInstance().flush()
+            if (privateProfileName == null) CookieManager.getInstance().flush()
+            webViewCallback(null)
             fetcher.webView = null
             vm.pageFetch = null
             vm.apiFetch = null
             vm.openPage = null
+            vm.cookieLookup = { null }
             vm.active = false
             webView?.run {
                 saveState(navigationState)
                 saveNavigation(Bundle(navigationState))
                 stopLoading()
                 (parent as? ViewGroup)?.removeView(this)
-                destroy()
+                try { destroy() } finally { BrowserPrivateSessions.release(privateProfileName) }
             }
         }
     }

@@ -85,6 +85,61 @@ class BrowserTabsViewModelTest {
     }
 
     @Test
+    fun initializedSessionsRestoreGroupsAndRecentlyClosedTabs() {
+        val saved = SavedStateHandle()
+        val model = BrowserTabsViewModel(saved)
+        model.initialize("https://example.com/first")
+        val first = model.state.value.selectedId!!
+        val second = model.open("https://example.com/second")
+        val group = model.createGroup("Research", setOf(first, second))
+        model.close(second)
+        val before = model.state.value
+
+        val restored = BrowserTabsViewModel(saved)
+        restored.initialize("https://example.com/first")
+
+        assertEquals(before, restored.state.value)
+        assertEquals(group, restored.state.value.selected?.groupId)
+        assertEquals(second, restored.state.value.closedTabs.single().id)
+    }
+
+    @Test
+    fun clearedRecoveryDoesNotReturnAfterSavedStateRestoration() {
+        val saved = SavedStateHandle()
+        val model = BrowserTabsViewModel(saved)
+        model.initialize("https://example.com/old")
+        model.closeAll()
+        assertEquals(1, model.state.value.closedTabs.size)
+
+        model.clearRecovery()
+        val restored = BrowserTabsViewModel(saved)
+        restored.initialize("https://example.com/old")
+
+        assertTrue(restored.state.value.tabs.isEmpty())
+        assertTrue(restored.state.value.closedTabs.isEmpty())
+        assertEquals("[]", saved.get<String>("closedTabs"))
+    }
+
+    @Test
+    fun restoredRecentlyClosedTabsCanBeReopenedInTheirGroup() {
+        val saved = SavedStateHandle()
+        val model = BrowserTabsViewModel(saved)
+        model.initialize("https://example.com/first")
+        val first = model.state.value.selectedId!!
+        val group = model.createGroup("Research", setOf(first))
+        model.close(first)
+
+        val restored = BrowserTabsViewModel(saved)
+        restored.initialize("https://example.com/first")
+        val reopened = restored.reopen(first)
+
+        assertNotNull(reopened)
+        assertEquals(group, restored.state.value.selected?.groupId)
+        assertEquals("https://example.com/first", restored.state.value.selected?.url)
+        assertTrue(restored.state.value.closedTabs.isEmpty())
+    }
+
+    @Test
     fun openingANewTabAfterCloseAllDoesNotRestoreOldTabs() {
         val saved = SavedStateHandle()
         val model = BrowserTabsViewModel(saved)

@@ -67,6 +67,20 @@ class BrowserLibraryStore(private val file: File, private val legacy: BrowserRep
     suspend fun deleteHistory(id: Long) = change { data -> data.copy(history = data.history.filterNot { it.id == id }) }
     suspend fun clearHistory() = change { it.copy(history = emptyList()) }
 
+    suspend fun deleteBrowsingHistory(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            clearHistory()
+            if (_state.value.error != null) return@withContext false
+            // Remove the migration source too; deleted visits must not survive in the old Room table.
+            legacy.clearHistory()
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun nextId(): Long = maxOf(
         (pendingWrite ?: contents).bookmarks.maxOfOrNull { it.id } ?: 0,
         (pendingWrite ?: contents).history.maxOfOrNull { it.id } ?: 0,

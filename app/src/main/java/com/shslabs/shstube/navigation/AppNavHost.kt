@@ -1,6 +1,7 @@
 package com.shslabs.shstube.navigation
 
 import com.shslabs.shstube.core.designsystem.QtTransitions
+import com.shslabs.shstube.core.playerui.findActivity
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import androidx.compose.animation.fadeIn
 import com.shslabs.shstube.core.designsystem.LocalBottomBarHeight
@@ -471,10 +472,15 @@ fun AppNavHost(nav: NavHostController) {
                 BrowserScreen(
                     r.url,
                     autoDownload = r.autoDownload,
+                    stateKey = e.id,
+                    sessionOwner = context.findActivity() as? androidx.lifecycle.ViewModelStoreOwner,
                     onClose = nav::popBackStack,
                     onOpenVideo = { nav.navigate(VideoRoute(it)) },
                     onOpenHistory = { nav.navigate(BrowserHistoryRoute) },
                     onOpenBookmarks = { nav.navigate(BookmarksRoute) },
+                    onOpenDownloads = { nav.navigate(LibraryRoute) { launchSingleTop = true } },
+                    onOpenSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } },
+                    onOpenHelp = { nav.navigate(AboutRoute) },
                     onBulk = { name, links -> nav.navigate(BulkRoute(links.joinToString("\n"), name)) },
                     openInNewTab = newTab,
                     onOpenRequestHandled = { e.savedStateHandle["browser-new-tab"] = null },
