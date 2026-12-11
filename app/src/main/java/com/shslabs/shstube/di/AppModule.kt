@@ -12,9 +12,7 @@ import org.koin.dsl.module
 val appModule = module {
     single(named("updateUrl")) { BuildConfig.UPDATE_API_URL }
     single { UrlRouter(get(), get()) }
-    single {
-        AssistantApiConfig(BuildConfig.AGNES_BASE_URL, BuildConfig.AGNES_MODEL, BuildConfig.ASSISTANT_API_KEY_PLACEHOLDER)
-    }
-    single<AssistantService> { AndroidAssistantService(get(), get(), get()) }
+    single { AssistantApiConfig() }
+    single<AssistantService> { AndroidAssistantService(get(), get()) }
     single { AssistantSession(get()) }
 }

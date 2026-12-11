@@ -224,10 +224,8 @@ internal class LibtorrentManager(
             val params = try {
                 if (saved.isFile && saved.length() in 1..MAX_TORRENT_BYTES.toLong()) SessionParams(saved) else SessionParams()
             } catch (_: Exception) { SessionParams() }
-            // Restore DHT nodes, but never let old settings bypass current memory/discovery budgets.
-            val config = settings.current()
+            // Restore DHT nodes, but never let saved settings restore old throughput/discovery limits.
             params.settings = TorrentPolicy.settings().apply {
-                downloadRateLimit((config.speedLimitKbps.toLong() * 1024).coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
                 setBoolean(settings_pack.bool_types.enable_dht.swigValue(), false)
                 setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), false)
                 setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), false)
@@ -298,9 +296,12 @@ internal class LibtorrentManager(
         // Native private-torrent restrictions still take precedence over discovery flags.
         params.flags = params.flags.and_(TorrentFlags.AUTO_MANAGED.inv())
             .and_(TorrentFlags.DISABLE_DHT.inv()).and_(TorrentFlags.DISABLE_LSD.inv())
-            .and_(TorrentFlags.DISABLE_PEX.inv()).or_(TorrentFlags.PAUSED)
+            .and_(TorrentFlags.DISABLE_PEX.inv()).and_(TorrentFlags.SEQUENTIAL_DOWNLOAD.inv())
+            .or_(TorrentFlags.PAUSED)
         params.maxConnections = TorrentPolicy.TORRENT_CONNECTIONS
-        params.maxUploads = 4
+        params.maxUploads = -1
+        params.downloadLimit = 0
+        params.uploadLimit = 0
         val error = error_code()
         val handle = TorrentHandle(checkNotNull(session).swig().add_torrent(params.swig(), error))
         check(error.value() == 0 && handle.isValid) { "The torrent engine couldn't add this transfer." }
@@ -314,10 +315,9 @@ internal class LibtorrentManager(
         val mobile = platform.mobile()
         val blocked = offline || (!config.allowMobileData && mobile)
         val now = System.nanoTime() / 1_000_000
-        val limit = TorrentPolicy.activeLimit(if (mobile) config.maxTasksMobile else config.maxTasksWifi, mobile)
         val admitted = entries.values.filter {
             !it.paused && !it.published && !it.flushing && !it.nativeFailure && it.error == null
-        }.take(if (blocked) 0 else limit).map { it.id }.toSet()
+        }.take(if (blocked) 0 else TorrentPolicy.MAX_ACTIVE).map { it.id }.toSet()
         val wasPaused = engine.isPaused
         val networkChanged = lastMobile != null && lastMobile != mobile
         lastMobile = mobile
@@ -337,7 +337,6 @@ internal class LibtorrentManager(
         }
         if (!blocked && wasPaused) engine.resume()
         if (!blocked && (wasPaused || networkChanged)) engine.reopenNetworkSockets()
-        engine.downloadRateLimit((config.speedLimitKbps.toLong() * 1024).coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
         val items = entries.values.map { transfer ->
             val shouldRun = transfer.id in admitted
             if (shouldRun && (!transfer.admitted || wasPaused || networkChanged)) {

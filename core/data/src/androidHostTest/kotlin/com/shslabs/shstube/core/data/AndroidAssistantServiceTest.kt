@@ -1,7 +1,5 @@
 package com.shslabs.shstube.core.data
 
-import com.shslabs.shstube.core.model.AppSettings
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -18,7 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidAssistantServiceTest {
-    private val config = AssistantApiConfig("https://chat.example.invalid/v1", "unit-test-model", "unit-test-placeholder")
+    private val config = AssistantApiConfig("https://chat.example.invalid/v1", "unit-test-model", "unit-test-key")
 
     @Test
     fun postsTheRequiredProtocolWithSystemIdentityAndSessionContext() = runBlocking {
@@ -42,7 +40,7 @@ class AndroidAssistantServiceTest {
                 .body("""{"choices":[{"message":{"role":"assistant","content":"Reply"}}]}""".toResponseBody()).build()
         }.build()
         try {
-            val service = AndroidAssistantService(http, MemorySettings("unit-test-key"), config)
+            val service = AndroidAssistantService(http, config)
             assertEquals("Reply", service.reply(listOf(AssistantMessage(AssistantRole.USER, "Question"))))
             assertEquals(1, calls)
         } finally {
@@ -52,15 +50,21 @@ class AndroidAssistantServiceTest {
     }
 
     @Test
-    fun noRequestIsMadeWithoutAConfiguredKey() = runBlocking {
+    fun noRequestIsMadeWithoutAConfiguredBuiltInKey() = runBlocking {
         var calls = 0
         val http = OkHttpClient.Builder().addInterceptor { calls++; error("No request expected") }.build()
-        for (key in listOf("", config.apiKeyPlaceholder, "invalid key", "invalid\nkey")) {
-            val service = AndroidAssistantService(http, MemorySettings(key), config)
-            val failure = runCatching { service.reply(emptyList()) }.exceptionOrNull() as AssistantException
-            assertEquals(AssistantFailure.KEY_REQUIRED, failure.failure)
+        try {
+            for (key in listOf("", "invalid key", "invalid\nkey")) {
+                val service = AndroidAssistantService(http, config.copy(apiKey = key))
+                val failure = runCatching { service.reply(emptyList()) }.exceptionOrNull() as AssistantException
+                assertEquals(AssistantFailure.UNAVAILABLE, failure.failure)
+                assertFalse(failure.message.orEmpty().contains("API key", ignoreCase = true))
+            }
+            assertEquals(0, calls)
+        } finally {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
         }
-        assertEquals(0, calls)
     }
 
     @Test
@@ -80,7 +84,7 @@ class AndroidAssistantServiceTest {
                     .body("private server message unit-test-key".toResponseBody()).build()
             }.build()
             try {
-                val service = AndroidAssistantService(http, MemorySettings("unit-test-key"), config)
+                val service = AndroidAssistantService(http, config)
                 val error = runCatching { service.reply(emptyList()) }.exceptionOrNull() as AssistantException
                 assertEquals(expected, error.failure)
                 assertFalse(error.message.orEmpty().contains("unit-test-key"))
@@ -102,7 +106,7 @@ class AndroidAssistantServiceTest {
             }.build()
             try {
                 val error = runCatching {
-                    AndroidAssistantService(http, MemorySettings("unit-test-key"), config).reply(emptyList())
+                    AndroidAssistantService(http, config).reply(emptyList())
                 }.exceptionOrNull()
                 assertTrue(error is AssistantException)
                 assertEquals(AssistantFailure.INVALID_RESPONSE, (error as AssistantException).failure)
@@ -110,15 +114,6 @@ class AndroidAssistantServiceTest {
                 http.dispatcher.executorService.shutdown()
                 http.connectionPool.evictAll()
             }
-        }
-    }
-
-    private class MemorySettings(key: String) : SettingsRepository {
-        override val settings = MutableStateFlow(AppSettings(assistantApiKey = key))
-        override val defaultDownloadDir = "Downloads"
-        override suspend fun current() = settings.value
-        override suspend fun update(transform: (AppSettings) -> AppSettings) {
-            settings.value = transform(settings.value)
         }
     }
 }

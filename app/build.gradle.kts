@@ -53,10 +53,6 @@ android {
             ?: "https://api.github.com/repos/shslabs/SHSTube/releases/latest"
         buildConfigField("String", "UPDATE_API_URL", "\"$updateUrl\"")
         buildConfigField("boolean", "UPDATE_URL_OVERRIDDEN", "${project.hasProperty("updateApiUrl")}")
-        buildConfigField("String", "AGNES_BASE_URL", "\"https://apihub.agnes-ai.com/v1\"")
-        buildConfigField("String", "AGNES_MODEL", "\"agnes-3.0-flash\"")
-        // The only bundled key value. Users supply their own key through Settings, never source or local.properties.
-        buildConfigField("String", "ASSISTANT_API_KEY_PLACEHOLDER", "\"<I_WILL_PROVIDE_API_KEY>\"")
         // Keep native torrent support available on phones and x86 emulators.
         ndk { abiFilters += setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
     }

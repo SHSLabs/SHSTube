@@ -30,11 +30,10 @@ class BackupFileTest {
 
     @Test
     fun assistantCredentialsAreNotExportedOrImported() {
-        val settings = AppSettings(assistantApiKey = "unit-test-key")
+        val settings = AppSettings()
         val exported = BackupFile.encode(BackupFile(settings = BackupFile.settingsOf(settings)))
-        assertFalse(exported.contains("unit-test-key"))
         assertFalse(exported.contains("assistantApiKey"))
-        assertEquals("unit-test-key", BackupFile.applySettings(settings, mapOf("assistantApiKey" to "ignored-test-key")).assistantApiKey)
+        assertEquals(settings, BackupFile.applySettings(settings, mapOf("assistantApiKey" to "ignored-test-key")))
     }
 
     @Test

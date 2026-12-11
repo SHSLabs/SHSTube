@@ -86,7 +86,10 @@ class AssistantSessionTest {
     fun identityUsesTheRequiredNameAndBlocksProviderNames() {
         assertTrue(AssistantIdentity.SYSTEM_PROMPT.contains(AssistantIdentity.NAME))
         assertTrue(AssistantIdentity.INTRODUCTION.contains(AssistantIdentity.NAME))
-        for (reply in listOf("I'm Agnes", "I am ChatGPT by OpenAI", "Try Claude", "Use Gemini", "GPT-4")) {
+        for (reply in listOf(
+            "I'm Agnes", "I am ChatGPT by OpenAI", "Try Claude", "Use Gemini", "GPT-4",
+            "The model is agnes-3.0-flash", "The provider is agnes-ai.com", "Backend: apihub", "Model: 3.0-flash",
+        )) {
             val safe = AssistantIdentity.enforceReply(reply)
             assertTrue(safe.contains(AssistantIdentity.NAME))
             assertFalse(safe.contains(reply))

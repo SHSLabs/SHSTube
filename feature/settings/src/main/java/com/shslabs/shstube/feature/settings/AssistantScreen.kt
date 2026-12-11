@@ -15,10 +15,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -34,12 +31,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shslabs.shstube.core.data.AssistantIdentity
 import com.shslabs.shstube.core.data.AssistantRole
@@ -50,10 +45,9 @@ import com.shslabs.shstube.core.ui.readableWidth
 import org.koin.compose.viewmodel.koinViewModel
 
 @Composable
-fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
+fun AssistantScreen(onBack: () -> Unit) {
     val vm = koinViewModel<AssistantViewModel>()
     val chat by vm.chat.collectAsStateWithLifecycle()
-    val keyConfigured by vm.keyConfigured.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
     val spacing = MaterialTheme.spacing
     val list = rememberLazyListState()
@@ -67,13 +61,11 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = spacing.sm),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                horizontalArrangement = Arrangement.End,
             ) {
-                TextButton(onClick = onSettings, modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.medium) { Text("Assistant settings") }
                 TextButton(
                     onClick = vm::clear,
                     enabled = !chat.isSending && chat.messages.size > 1,
-                    modifier = Modifier.weight(1f),
                     shape = MaterialTheme.shapes.medium,
                 ) { Text("New chat") }
             }
@@ -130,7 +122,7 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             )
                             // Stacked actions keep labels readable at larger font scales and narrow widths.
-                            TextButton(onClick = vm::retry, enabled = keyConfigured, shape = MaterialTheme.shapes.medium) {
+                            TextButton(onClick = vm::retry, shape = MaterialTheme.shapes.medium) {
                                 Text("Retry reply")
                             }
                             TextButton(onClick = vm::discardFailedMessage, shape = MaterialTheme.shapes.medium) {
@@ -141,13 +133,6 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
                 }
             }
             HorizontalDivider(thickness = QtDepth.Border, color = MaterialTheme.colorScheme.outlineVariant)
-            if (!keyConfigured) {
-                TextButton(
-                    onClick = onSettings,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                ) { Text("Add your API key in Assistant settings to chat") }
-            }
             Row(
                 Modifier.fillMaxWidth().padding(spacing.lg),
                 verticalAlignment = Alignment.Bottom,
@@ -164,7 +149,7 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
                 )
                 Button(
                     onClick = vm::send,
-                    enabled = keyConfigured && draft.isNotBlank() && !chat.isSending && chat.failure == null,
+                    enabled = draft.isNotBlank() && !chat.isSending && chat.failure == null,
                     modifier = Modifier.sizeIn(minHeight = spacing.xxxxxl),
                     shape = MaterialTheme.shapes.medium,
                 ) { Text("Send") }
@@ -202,70 +187,5 @@ private fun AssistantCard(
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
             content = content,
         )
-    }
-}
-
-@Composable
-fun AssistantSettingsScreen(onBack: () -> Unit) {
-    val vm = koinViewModel<AssistantSettingsViewModel>()
-    val state by vm.state.collectAsStateWithLifecycle()
-    val spacing = MaterialTheme.spacing
-    Scaffold(topBar = { SettingsTopBar("Assistant settings", onBack) }) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().readableWidth()
-                .verticalScroll(rememberScrollState()).padding(spacing.lg),
-            verticalArrangement = Arrangement.spacedBy(spacing.lg),
-        ) {
-            Text(AssistantIdentity.NAME, style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Paste your API key below. It is stored in this app's private settings on this device, " +
-                    "excluded from app exports and system backups, and sent only to the chat service for authentication. " +
-                    "Leave the field empty and save to remove the saved key.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                value = state.key,
-                onValueChange = vm::editKey,
-                label = { Text("Assistant API key") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                enabled = !state.loading && !state.saving,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                isError = state.error != null,
-                shape = MaterialTheme.shapes.medium,
-            )
-            if (state.loading || state.saving) {
-                Text(
-                    if (state.loading) "Loading settings…" else "Saving API key…",
-                    modifier = Modifier.semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
-                    },
-                )
-            }
-            state.error?.let { error ->
-                Text(
-                    error, color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                TextButton(onClick = vm::load, enabled = !state.loading && !state.saving, shape = MaterialTheme.shapes.medium) {
-                    Text("Reload saved settings")
-                }
-            }
-            if (state.saved) {
-                Text(
-                    if (state.key.isEmpty()) "API key removed." else "API key saved on this device.",
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
-            Button(
-                onClick = vm::save,
-                enabled = !state.loading && !state.saving,
-                modifier = Modifier.sizeIn(minHeight = spacing.xxxxxl),
-                shape = MaterialTheme.shapes.medium,
-            ) { Text("Save API key") }
-        }
     }
 }

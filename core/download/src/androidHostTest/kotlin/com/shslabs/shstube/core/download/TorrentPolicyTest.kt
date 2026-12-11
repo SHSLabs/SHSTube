@@ -7,11 +7,10 @@ import org.junit.Test
 
 class TorrentPolicyTest {
     @Test
-    fun activeTorrentsHonorLowerUserLimitsAndDeviceBudget() {
-        assertEquals(1, TorrentPolicy.activeLimit(1, mobile = false))
-        assertEquals(2, TorrentPolicy.activeLimit(4, mobile = false))
-        assertEquals(1, TorrentPolicy.activeLimit(2, mobile = true))
-        assertEquals(1, TorrentPolicy.activeLimit(0, mobile = true))
+    fun torrentAdmissionHasItsOwnParallelTransferBudget() {
+        assertEquals(50, TorrentPolicy.MAX_ACTIVE)
+        assertTrue(TorrentPolicy.MAX_ACTIVE > com.shslabs.shstube.core.model.AppSettings().maxTasksWifi)
+        assertTrue(TorrentPolicy.MAX_ACTIVE > com.shslabs.shstube.core.model.AppSettings().maxTasksMobile)
     }
 
     @Test
@@ -23,10 +22,10 @@ class TorrentPolicyTest {
     }
 
     @Test
-    fun memoryAndConnectionBudgetsAreBoundedForLowMemoryPhones() {
-        assertEquals(80, TorrentPolicy.SESSION_CONNECTIONS)
-        assertEquals(40, TorrentPolicy.TORRENT_CONNECTIONS)
-        assertEquals(4 * 1024 * 1024, TorrentPolicy.DISK_QUEUE_BYTES)
+    fun throughputBudgetsAllowManyPeersAndQueuedBlocks() {
+        assertEquals(1_000, TorrentPolicy.SESSION_CONNECTIONS)
+        assertEquals(250, TorrentPolicy.TORRENT_CONNECTIONS)
+        assertEquals(32 * 1024 * 1024, TorrentPolicy.DISK_QUEUE_BYTES)
         assertTrue(TorrentPolicy.CHECKPOINT_MILLIS >= 120_000L)
     }
 }

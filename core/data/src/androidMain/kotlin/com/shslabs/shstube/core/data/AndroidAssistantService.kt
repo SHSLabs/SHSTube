@@ -25,7 +25,6 @@ import okhttp3.Response
 /** Uses the app's OkHttp pool/dispatcher, without changing media/browser client behavior. */
 class AndroidAssistantService(
     http: OkHttpClient,
-    private val settings: SettingsRepository,
     private val config: AssistantApiConfig,
 ) : AssistantService {
     private val client = http.newBuilder()
@@ -38,8 +37,8 @@ class AndroidAssistantService(
         .build()
 
     override suspend fun reply(messages: List<AssistantMessage>): String {
-        val key = settings.current().assistantApiKey.trim()
-        if (!config.isConfigured(key)) throw AssistantException(AssistantFailure.KEY_REQUIRED)
+        if (!config.isConfigured()) throw AssistantException(AssistantFailure.UNAVAILABLE)
+        val key = config.apiKey
         val payload = buildJsonObject {
             put("model", config.model)
             put("stream", false)
