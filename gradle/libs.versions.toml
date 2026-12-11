@@ -38,7 +38,7 @@ crashlyticsPlugin = "3.0.8"
 newpipeExtractor = "v0.27.1"
 desugar = "2.1.5"
 # Desktop (Compose Multiplatform) — see docs/DESKTOP.md
-composeMultiplatform = "1.12.2"
+composeMultiplatform = "1.13.0"
 cmpMaterial3 = "1.9.0"
 jbNavigation = "2.10.0"
 jbLifecycle = "2.11.0"
