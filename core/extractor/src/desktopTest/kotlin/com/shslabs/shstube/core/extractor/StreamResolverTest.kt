@@ -1,5 +1,6 @@
 package com.shslabs.shstube.core.extractor
 
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -7,6 +8,18 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 
 class StreamResolverTest {
+    @Test
+    fun sniffedSegmentsDoNotExhaustTheCandidateBudgetBeforeThePlaylist() = kotlinx.coroutines.runBlocking {
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body("#EXTM3U\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n".toResponseBody()).build()
+        }.build()
+        val candidates = (0 until 20).map { StreamCandidate("https://download.example/segment-$it.m4s") } +
+            StreamCandidate("https://download.example/media.m3u8")
+        val options = StreamResolver(client, HlsClient(client)).resolve(candidates, emptyMap())
+        assertEquals("https://download.example/media.m3u8", options.single { it.kind == com.shslabs.shstube.core.model.FormatKind.VIDEO }.url)
+    }
+
     private fun box(type: String, body: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
         DataOutputStream(out).apply { writeInt(8 + body.size); writeBytes(type); write(body) }

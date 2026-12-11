@@ -1,6 +1,8 @@
 package com.shslabs.shstube.core.extractor
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,6 +17,7 @@ sealed interface HlsPlaylist {
         val endList: Boolean,
         val init: Segment?,
         val mediaSequence: Long,
+        val requiresPlaylistAssembly: Boolean = false,
     ) : HlsPlaylist {
         val durationSec get() = segments.sumOf { it.durationSec }
     }
@@ -80,6 +83,8 @@ object HlsParser {
         var sequence = 0L
         var mediaSequence = 0L
         var endList = false
+        var requiresPlaylistAssembly = false
+        var maps = 0
         for (line in lines) {
             when {
                 line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> { mediaSequence = line.substringAfter(':').toLongOrNull() ?: 0; sequence = mediaSequence }
@@ -90,10 +95,12 @@ object HlsParser {
                     key = if (method == "NONE") null else HlsPlaylist.Key(method, a["URI"]?.let { resolve(base, it) }, a["IV"]?.let(::hexToBytes))
                 }
                 line.startsWith("#EXT-X-MAP:") -> {
+                    if (++maps > 1 || segments.isNotEmpty()) requiresPlaylistAssembly = true
                     val a = attrs(line.substringAfter(':'))
                     val r = a["BYTERANGE"]?.let { parseRange(it, 0) }
-                    init = a["URI"]?.let { HlsPlaylist.Segment(resolve(base, it), 0.0, r) }
+                    init = a["URI"]?.let { HlsPlaylist.Segment(resolve(base, it), 0.0, r, key, sequence) }
                 }
+                line == "#EXT-X-DISCONTINUITY" -> requiresPlaylistAssembly = true
                 line.startsWith("#EXT-X-BYTERANGE:") -> range = parseRange(line.substringAfter(':'), lastRangeEnd)
                 line.startsWith("#EXT-X-ENDLIST") -> endList = true
                 !line.startsWith("#") -> {
@@ -104,13 +111,14 @@ object HlsParser {
                 }
             }
         }
-        return HlsPlaylist.Media(segments, endList, init, mediaSequence)
+        return HlsPlaylist.Media(segments, endList, init, mediaSequence, requiresPlaylistAssembly)
     }
 
     /** "length[@offset]" → inclusive byte range. */
     private fun parseRange(v: String, defaultStart: Long): LongRange? {
         val len = v.substringBefore('@').toLongOrNull() ?: return null
         val start = if ('@' in v) v.substringAfter('@').toLongOrNull() ?: defaultStart else defaultStart
+        if (len <= 0 || start < 0 || len > Long.MAX_VALUE - start) throw IOException("Invalid HLS byte range")
         return start until start + len
     }
 
@@ -130,21 +138,58 @@ object HlsParser {
     }
 }
 
+/** A playlist request failed; callers can distinguish expired links from parsing or network failures. */
+class HlsHttpException(val code: Int) : IOException("HTTP $code")
+
 /** Fetches playlists with the same headers (cookies, referer, UA) the page used. */
-class HlsClient(private val client: OkHttpClient) {
-    suspend fun load(url: String, headers: Map<String, String>): HlsPlaylist = withContext(Dispatchers.IO) {
+class HlsClient(client: OkHttpClient) {
+    private val client = client.newBuilder().connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS).callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+    private data class Key(val url: String, val headers: Map<String, String>)
+    private val cache = com.shslabs.shstube.core.common.RequestCache<Key, HlsPlaylist>(8)
+
+    suspend fun load(url: String, headers: Map<String, String>): HlsPlaylist =
+        cache.get(Key(url, headers.toMap()), ttlMillis = {
+            if (it is HlsPlaylist.Media && !it.endList) 0 else 60_000
+        }) { loadUncached(url, headers) }
+
+    private suspend fun loadUncached(url: String, headers: Map<String, String>): HlsPlaylist = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
-        client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            val body = r.body.string()
-            if (!HlsParser.isPlaylist(body)) throw IOException("Not an HLS playlist")
-            HlsParser.parse(body, r.request.url.toString())
+        kotlinx.coroutines.coroutineScope {
+            val call = client.newCall(req)
+            val cancellation = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                try { kotlinx.coroutines.awaitCancellation() } finally { call.cancel() }
+            }
+            try {
+                call.execute().use { r ->
+                    if (!r.isSuccessful) throw HlsHttpException(r.code)
+                    val maxBytes = 2L * 1024 * 1024
+                    if (r.body.contentLength() > maxBytes) throw IOException("HLS playlist is too large")
+                    val source = r.body.source()
+                    if (source.request(maxBytes + 1)) throw IOException("HLS playlist is too large")
+                    val body = source.readUtf8()
+                    if (!HlsParser.isPlaylist(body)) throw IOException("Not an HLS playlist")
+                    HlsParser.parse(body, r.request.url.toString())
+                }
+            } catch (e: IOException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                throw e
+            } finally { cancellation.cancel() }
         }
     }
 
     /** Loads a media playlist, following a master playlist to its best variant if needed. */
-    suspend fun loadMedia(url: String, headers: Map<String, String>): HlsPlaylist.Media = when (val p = load(url, headers)) {
-        is HlsPlaylist.Media -> p
-        is HlsPlaylist.Master -> loadMedia(p.variants.maxBy { it.bandwidth }.url, headers)
+    suspend fun loadMedia(url: String, headers: Map<String, String>): HlsPlaylist.Media {
+        var current = url
+        val seen = mutableSetOf<String>()
+        repeat(5) {
+            if (!seen.add(current)) throw IOException("Cyclic HLS playlist")
+            when (val playlist = load(current, headers)) {
+                is HlsPlaylist.Media -> return playlist
+                is HlsPlaylist.Master -> current = playlist.variants.maxByOrNull { it.bandwidth }?.url
+                    ?: throw IOException("Empty HLS master playlist")
+            }
+        }
+        throw IOException("Too many nested HLS playlists")
     }
 }

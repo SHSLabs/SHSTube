@@ -12,7 +12,7 @@ internal class MediaRepositoryImpl(
     private val fallback: () -> com.shslabs.shstube.core.extractor.UniversalExtractor? = { null },
 ) : MediaRepository {
     // Stream URLs expire after a few hours; keep details briefly so back/forward navigation is instant.
-    private val detailsCache = LruCache<String, Pair<Long, VideoDetails>>(30)
+    private val detailsCache = com.shslabs.shstube.core.common.RequestCache<String, VideoDetails>(30)
 
 
     override suspend fun suggestions(query: String) = extractor.suggestions(query)
@@ -29,20 +29,20 @@ internal class MediaRepositoryImpl(
     override fun linkKind(url: String) = extractor.linkKind(url)
 
     override suspend fun details(url: String, forceRefresh: Boolean): VideoDetails {
-        val now = System.currentTimeMillis()
-        if (!forceRefresh) detailsCache.get(url)?.let { (at, d) -> if (now - at < CACHE_MS) return d }
-        val details = try {
-            extractor.details(url).let { it.copy(related = it.related.distinctBy { i -> i.url }) }
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            // When YouTube changes faster than NewPipe ships, yt-dlp (updated on its own) often still reads the video.
-            fromUniversal(url) ?: throw e
+        val key = com.shslabs.shstube.core.common.Urls.youtubeVideoId(url)?.let { "https://www.youtube.com/watch?v=$it" } ?: url
+        return detailsCache.get(key, forceRefresh, { if (it.item.isLive) 15_000 else CACHE_MS }) {
+            try {
+                // One extraction already supplies metadata, formats, thumbnails and caption URLs.
+                extractor.details(key).let { it.copy(related = it.related.distinctBy { item -> item.url }) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                fromUniversal(key, forceRefresh) ?: throw e
+            }
         }
-        return details.also { detailsCache.put(url, now to it) }
     }
 
-    private suspend fun fromUniversal(url: String): VideoDetails? {
-        val page = runCatching { fallback()?.extract(url) }.getOrNull()?.takeIf { it.options.isNotEmpty() } ?: return null
+    private suspend fun fromUniversal(url: String, fresh: Boolean): VideoDetails? {
+        val page = (if (fresh) fallback()?.extractFresh(url) else fallback()?.extract(url))?.takeIf { it.options.isNotEmpty() } ?: return null
         // Something playable without merging: a file with its own sound, best quality first; audio for the music player.
         val muxed = page.options.filter { it.kind == com.shslabs.shstube.core.model.FormatKind.VIDEO && it.audioUrl == null }.maxByOrNull { it.height }
         val audio = page.options.filter { it.kind == com.shslabs.shstube.core.model.FormatKind.AUDIO && !it.extractAudio }.maxByOrNull { it.bitrate }
@@ -57,6 +57,6 @@ internal class MediaRepositoryImpl(
     private fun Page<MediaItem>.distinct() = copy(items = items.distinctBy { it.url })
 
     private companion object {
-        const val CACHE_MS = 30 * 60 * 1000L
+        const val CACHE_MS = 5 * 60 * 1000L
     }
 }

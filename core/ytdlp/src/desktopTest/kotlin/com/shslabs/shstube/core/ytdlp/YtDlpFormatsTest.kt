@@ -146,6 +146,24 @@ class YtDlpFormatsTest {
     }
 
     @Test
+    fun instagramIncompleteCarouselIsNotReportedAsACompletePost() {
+        val root = Json.parseToJsonElement("""{"entries":[
+            {"formats":[${fmt("available", "avc1.640028", "mp4a.40.2", "mp4", 1280, 700.0)}]},
+            {"title":"Unavailable item","formats":[]}
+        ]}""").jsonObject
+        assertNull(YtDlpFormats.fromRoot(root, "https://instagram.com/p/ABCDE/"))
+    }
+
+    @Test
+    fun instagramNullCarouselChildIsNotReportedAsACompletePost() {
+        val root = Json.parseToJsonElement("""{"entries":[
+            {"formats":[${fmt("available", "avc1.640028", "mp4a.40.2", "mp4", 1280, 700.0)}]},
+            null
+        ]}""").jsonObject
+        assertNull(YtDlpFormats.fromRoot(root, "https://instagram.com/p/ABCDE/"))
+    }
+
+    @Test
     fun instagramDoesNotOfferDrmMarkedHttpFormats() {
         val root = Json.parseToJsonElement("""{"formats":[
             {"url":"https://cdn.example/blocked.mp4","protocol":"https","ext":"mp4",

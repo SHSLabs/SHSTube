@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 interface DownloadManager {
     /** Live bytes/sec per running task id. */
     val speeds: StateFlow<Map<Long, Long>>
+    /** Ephemeral chunk activity; resume offsets remain on disk, not in the database schema. */
+    val chunks: StateFlow<Map<Long, List<DownloadChunk>>> get() = noChunkActivity
 
     suspend fun enqueue(request: DownloadRequest): Long
 
@@ -29,6 +31,11 @@ interface DownloadManager {
     fun reschedule()
     fun start()
 }
+
+/** A stream's numbered range; [active] excludes queued and backing-off connections. */
+data class DownloadChunk(val index: Int, val downloadedBytes: Long, val totalBytes: Long, val active: Boolean)
+
+private val noChunkActivity: StateFlow<Map<Long, List<DownloadChunk>>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
 
 /** A download request the server refused ([code] 403/410: the link expired). */
 class HttpStatusException(val code: Int) : java.io.IOException("HTTP $code")

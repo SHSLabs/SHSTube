@@ -64,6 +64,7 @@ fun DownloadingScreen(onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val active = ui.active
     val speeds by vm.speeds.collectAsStateWithLifecycle()
+    val chunks by vm.chunks.collectAsStateWithLifecycle()
     var cancel by remember { mutableStateOf<Long?>(null) }
     val anyRunning = active.any { it.status.isActive }
     val space = MaterialTheme.spacing
@@ -120,7 +121,7 @@ fun DownloadingScreen(onBack: () -> Unit) {
         ) {
             items(active, key = { it.id }) { t ->
                 DownloadCard(
-                    t, speeds[t.id] ?: 0,
+                    t, speeds[t.id] ?: 0, chunks[t.id].orEmpty(),
                     onPause = { vm.pause(t.id) }, onResume = { vm.resume(t.id) }, onCancel = { cancel = t.id },
                 )
             }
@@ -152,7 +153,7 @@ fun DownloadingScreen(onBack: () -> Unit) {
 /** Download details stay above the actions so titles and status can wrap on small screens. */
 @Composable
 private fun DownloadCard(
-    t: DownloadTask, speed: Long,
+    t: DownloadTask, speed: Long, chunks: List<com.shslabs.shstube.core.download.DownloadChunk>,
     onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -207,6 +208,20 @@ private fun DownloadCard(
                 color = if (failed) cs.onErrorContainer else cs.onSurfaceVariant,
                 modifier = if (failed) Modifier.background(cs.errorContainer, MaterialTheme.shapes.small).padding(space.sm) else Modifier,
             )
+            if (t.status == DownloadStatus.RUNNING && chunks.isNotEmpty()) {
+                val complete = chunks.count { it.totalBytes > 0 && it.downloadedBytes >= it.totalBytes }
+                Text(
+                    "Chunks: ${chunks.count { it.active }} active · $complete/${chunks.size} complete",
+                    style = MonoTextStyle, color = cs.onSurfaceVariant,
+                )
+                Text(
+                    chunks.joinToString(" · ") { chunk ->
+                        val percent = if (chunk.totalBytes > 0) "${(chunk.downloadedBytes.toDouble() / chunk.totalBytes * 100).toInt().coerceIn(0, 100)}%" else "transferring"
+                        "${chunk.index + 1}: $percent"
+                    },
+                    style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                )
+            }
             Row(
                 Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(space.sm),

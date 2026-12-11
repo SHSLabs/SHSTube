@@ -33,6 +33,7 @@ class InstagramOptionsTest {
     fun carouselKeepsItemIdentityAndAllQualitiesInDescendingOrder() {
         val target = InstagramPost("Post", null, null, listOf(video("one"), video("two"))).sheetTarget(page, fetcher)
         assertEquals(listOf(1080, 360, 1080, 360), target.options.filter { it.kind == FormatKind.VIDEO }.map { it.height })
+        assertEquals(listOf("1080p", "360p", "1080p", "360p"), target.options.filter { it.kind == FormatKind.VIDEO }.map { it.label })
         val picked = initialPostChoices(target.options)
         assertEquals(2, picked.size)
         assertTrue(target.options.filter { it.id in picked }.all { it.height == 1080 })

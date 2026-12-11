@@ -11,7 +11,7 @@ object PartFiles {
     fun of(filePath: String, taskId: Long, partsDir: File?): List<File> = buildList {
         for (p in listOf("$filePath.part", "$filePath.audio.part")) {
             add(File(p)); add(File("$p.idx")); add(File("$p.chunks")); add(File("$p.chunks.tmp")); add(File("$p.merging"))
-            add(File("$p.parts"))
+            add(File("$p.parts")); add(File("$p.hls-segments")); add(File("$p.idx.tmp")); add(File("$p.streaming"))
         }
         partsDir?.listFiles { f -> f.name == "task-$taskId" || f.name.startsWith("task-$taskId.") }?.let { addAll(it) }
     }

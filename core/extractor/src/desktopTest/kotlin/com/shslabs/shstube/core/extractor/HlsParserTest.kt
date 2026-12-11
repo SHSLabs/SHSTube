@@ -53,4 +53,40 @@ class HlsParserTest {
         assertEquals("AES-128", p.segments[1].key!!.method)
         assertEquals(10, p.segments[0].key!!.iv!!.last().toInt())
     }
+
+    @Test
+    fun discontinuitiesAndMapChangesRequirePlaylistAwareAssembly() {
+        val playlist = HlsParser.parse(
+            "#EXTM3U\n#EXT-X-MAP:URI=\"first.mp4\"\n#EXTINF:1,\na.m4s\n" +
+                "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"second.mp4\"\n#EXTINF:1,\nb.m4s\n#EXT-X-ENDLIST\n",
+            "https://download.example/media.m3u8",
+        ) as HlsPlaylist.Media
+        assertTrue(playlist.requiresPlaylistAssembly)
+    }
+
+    @Test(expected = java.io.IOException::class)
+    fun invalidByteRangesCannotWrapOffsets() {
+        HlsParser.parse(
+            "#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@9223372036854775800\na.mp4\n#EXT-X-ENDLIST\n",
+            "https://download.example/media.m3u8",
+        )
+    }
+
+    @Test
+    fun encryptedInitializationKeepsTheActiveKeyAndExplicitIv() {
+        val playlist = HlsParser.parse(
+            """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x0000000000000000000000000000000A
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:1,
+            segment.m4s
+            #EXT-X-ENDLIST
+            """.trimIndent(),
+            "https://download.example/media.m3u8",
+        ) as HlsPlaylist.Media
+        assertEquals("AES-128", playlist.init!!.key!!.method)
+        assertEquals("https://download.example/key.bin", playlist.init!!.key!!.url)
+        assertEquals(10, playlist.init!!.key!!.iv!!.last().toInt())
+    }
 }

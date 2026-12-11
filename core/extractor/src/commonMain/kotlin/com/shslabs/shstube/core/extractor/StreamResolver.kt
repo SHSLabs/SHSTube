@@ -29,7 +29,11 @@ data class StreamCandidate(
  * declared quality lists are kept whole; sniffed streams are matched by duration (HLS, and MP4 files whose header
  * says how long they are) or size (other files), so hover previews, ads and other videos the page loaded are dropped. Adds an audio-only choice like the native YouTube sheet.
  */
-class StreamResolver(private val client: OkHttpClient, private val hls: HlsClient) {
+class StreamResolver(client: OkHttpClient, private val hls: HlsClient) {
+    private val client = client.newBuilder().connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS).callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+    private data class ProbeKey(val candidate: StreamCandidate, val headers: Map<String, String>)
+    private val probes = com.shslabs.shstube.core.common.RequestCache<ProbeKey, Probed?>(48)
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
 
     /** What happened while resolving (shown under "Technical details" when nothing is found). */
@@ -60,12 +64,18 @@ class StreamResolver(private val client: OkHttpClient, private val hls: HlsClien
             }
         }
         report += "candidates: ${input.size} (declared ${input.count { it.label != null || it.remoteList }})"
-        val expanded = input.distinctBy { it.url }.flatMap { c ->
-            if (c.remoteList) expandList(c, headers, pageFetch).also { report += "list ${host(c.url)} → ${it.size} items" } else listOf(c)
-        }.distinctBy { it.url }
+        val expanded = input.distinctBy { it.url }
+            .filter { it.remoteList || it.forcedHls || isPlaylistUrl(it.url) || !isSegment(it.url) }
+            .take(20).map { c ->
+            async {
+                if (c.remoteList) expandList(c, headers, pageFetch).also { report += "list ${host(c.url)} → ${it.size} items" } else listOf(c)
+            }
+        }.awaitAll().flatten().distinctBy { it.url }
         val playlists = expanded.filter { it.forcedHls || isPlaylistUrl(it.url) }.take(10)
         val files = expanded.filter { !it.forcedHls && !isPlaylistUrl(it.url) && !isSegment(it.url) }.take(10)
 
+        // File probes do not depend on HLS parsing; start both groups before awaiting either.
+        val fileProbes = files.map { c -> async { c to probe(c, headers) } }
         // ---- HLS ----
         val loaded = playlists.map { c ->
             async {
@@ -92,15 +102,10 @@ class StreamResolver(private val client: OkHttpClient, private val hls: HlsClien
         val hlsOptions = hlsUsable.flatMap { it.options }
 
         // ---- plain files ----
-        val reachable = files.map { c ->
-            async {
-                probe(c, headers).also { r ->
-                    report += "file ${host(c.url)} → " + (r?.let { "${it.mime.ifBlank { "?" }} ${it.size}B" + (it.durationSec?.let { d -> " ${d.toInt()}s" } ?: "") } ?: "unreachable")
-                }
-                    // A declared quality stays even if the size check is refused; the download itself may still work.
-                    ?: if (c.label != null || c.height > 0) Probed(c, WebMediaFinder.mimeFor(c.url), -1L) else null
-            }
-        }.awaitAll().filterNotNull()
+        val reachable = fileProbes.awaitAll().mapNotNull { (c, result) ->
+            report += "file ${host(c.url)} → " + (result?.let { "${it.mime.ifBlank { "?" }} ${it.size}B" + (it.durationSec?.let { d -> " ${d.toInt()}s" } ?: "") } ?: "unreachable")
+            result ?: if (c.label != null || c.height > 0) Probed(c, WebMediaFinder.mimeFor(c.url), -1L) else null
+        }
             .filter { (_, mime, _) -> mime.isEmpty() || mime.startsWith("video") || mime.startsWith("audio") || mime.contains("octet-stream") || mime.contains("mp4") }
         // A file whose header gives a different length is another video the page loaded (Facebook keeps the feed's
         // videos and prefetches the next ones while the address stays the same): never offer it for this one.
@@ -247,7 +252,12 @@ class StreamResolver(private val client: OkHttpClient, private val hls: HlsClien
 
     /** (candidate, content-type, length) via a 1-byte range request. */
     /** Size and type, plus the length when the file starts with its MP4 header (web MP4s usually do). */
-    private suspend fun probe(c: StreamCandidate, headers: Map<String, String>): Probed? = withContext(Dispatchers.IO) {
+    private suspend fun probe(c: StreamCandidate, headers: Map<String, String>): Probed? =
+        probes.get(ProbeKey(c, headers.toMap()), ttlMillis = { if (it == null) 5_000 else 60_000 }) {
+            probeUncached(c, headers)
+        }
+
+    private suspend fun probeUncached(c: StreamCandidate, headers: Map<String, String>): Probed? = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url(c.url).header("Range", "bytes=0-${HEAD_BYTES - 1}").apply { headers.forEach { (k, v) -> header(k, v) } }.build()
             client.newCall(req).execute().use { r ->

@@ -64,6 +64,7 @@ class LibraryViewModel(
         list.filter { it.durationMs > 0 && it.positionMs > 0 }.associate { it.key to (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) }
     }
     val speeds: StateFlow<Map<Long, Long>> = downloads.speeds
+    val chunks = downloads.chunks
 
     val ui: StateFlow<LibraryUi> = combine(present, filter, query, watched) { all, f, q, w ->
         val visible = all.filter { !it.inVault && it.deletedAt == 0L }

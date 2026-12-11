@@ -172,8 +172,13 @@ object InstagramReader {
         val caption = (media.optJSONObject("caption")?.text("text") ?: media.optJSONObject("edge_media_to_caption")
             ?.optJSONArray("edges")?.optJSONObject(0)?.optJSONObject("node")?.text("text"))
             ?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(80)
-        val children = objects(media.optJSONArray("carousel_media")).ifEmpty {
-            objects(media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")).mapNotNull { it.optJSONObject("node") }
+        val carousel = media.optJSONArray("carousel_media")
+        val edges = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+        val children = if (carousel != null) {
+            objects(carousel).also { if (it.size != carousel.length()) return null }
+        } else {
+            objects(edges).mapNotNull { it.optJSONObject("node") }
+                .also { if (edges != null && it.size != edges.length()) return null }
         }
         if (children.isEmpty() && (media.optInt("media_type") == 8 ||
                 media.text("__typename") in setOf("GraphSidecar", "XDTGraphSidecar"))) return null

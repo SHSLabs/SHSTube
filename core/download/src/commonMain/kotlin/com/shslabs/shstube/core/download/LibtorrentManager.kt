@@ -298,8 +298,8 @@ internal class LibtorrentManager(
             .and_(TorrentFlags.DISABLE_DHT.inv()).and_(TorrentFlags.DISABLE_LSD.inv())
             .and_(TorrentFlags.DISABLE_PEX.inv()).and_(TorrentFlags.SEQUENTIAL_DOWNLOAD.inv())
             .or_(TorrentFlags.PAUSED)
-        params.maxConnections = TorrentPolicy.TORRENT_CONNECTIONS
-        params.maxUploads = -1
+        params.maxConnections = TorrentPolicy.torrentConnections()
+        params.maxUploads = TorrentPolicy.uploadSlots()
         params.downloadLimit = 0
         params.uploadLimit = 0
         val error = error_code()
@@ -317,7 +317,7 @@ internal class LibtorrentManager(
         val now = System.nanoTime() / 1_000_000
         val admitted = entries.values.filter {
             !it.paused && !it.published && !it.flushing && !it.nativeFailure && it.error == null
-        }.take(if (blocked) 0 else TorrentPolicy.MAX_ACTIVE).map { it.id }.toSet()
+        }.take(if (blocked) 0 else TorrentPolicy.activeLimit()).map { it.id }.toSet()
         val wasPaused = engine.isPaused
         val networkChanged = lastMobile != null && lastMobile != mobile
         lastMobile = mobile

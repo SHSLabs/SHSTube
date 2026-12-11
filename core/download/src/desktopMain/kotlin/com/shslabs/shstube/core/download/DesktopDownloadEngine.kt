@@ -26,6 +26,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -33,7 +35,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,21 +49,12 @@ import okhttp3.Protocol
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
-import java.io.RandomAccessFile
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 
-/**
- * The desktop download engine. Same queue, database rows and controls as Android's [DownloadManager], built for a
- * computer: files come down in 4 MB ranges over parallel connections (resumable after a pause or a restart, and not
- * throttled by YouTube's CDN), and ffmpeg does what Media3 does on the phone — merging video and audio, HLS, cuts and
- * audio conversion (MP3, FLAC, WAV, AAC, Opus).
- */
+/** Shared queue with disk-backed adaptive ranges, segment-level HLS resume and local ffmpeg processing. */
 internal class DesktopDownloadEngine(
     private val dao: DownloadDao,
     private val settings: SettingsRepository,
@@ -72,7 +64,11 @@ internal class DesktopDownloadEngine(
     private val torrents: TorrentManager,
 ) : DownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http = client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).readTimeout(30, TimeUnit.SECONDS).build()
+    private val http = client.newBuilder().protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+    private val transfers = kotlinx.coroutines.sync.Semaphore(TransferBudget.transfers())
+    private val transport = ParallelHttpDownloader(http, transfers, Mutex())
+    private val diskHls = DiskHlsDownloader(com.shslabs.shstube.core.extractor.HlsClient(http), transport, transfers)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val nameLock = Mutex()
     private val scheduleLock = Mutex()
@@ -81,6 +77,8 @@ internal class DesktopDownloadEngine(
     private val torrentRouting = TorrentDownloadRouting(dao, torrents)
     private val httpSpeeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
     override val speeds = torrentAwareSpeeds(httpSpeeds, dao, torrents, scope)
+    private val _chunks = MutableStateFlow<Map<Long, List<DownloadChunk>>>(emptyMap())
+    override val chunks: kotlinx.coroutines.flow.StateFlow<Map<Long, List<DownloadChunk>>> = _chunks
 
     override fun start() {
         if (started) return
@@ -154,8 +152,10 @@ internal class DesktopDownloadEngine(
     override fun pause(id: Long) {
         scope.launch {
             if (torrentRouting.pause(id)) return@launch
-            jobs.remove(id)?.cancel()
-            dao.updateStatus(id, DownloadStatus.PAUSED)
+            scheduleLock.withLock {
+                jobs[id]?.cancelAndJoin()
+                dao.updateStatus(id, DownloadStatus.PAUSED)
+            }
             reschedule()
         }
     }
@@ -163,7 +163,7 @@ internal class DesktopDownloadEngine(
     override fun resume(id: Long) {
         scope.launch {
             if (torrentRouting.resume(id)) return@launch
-            dao.updateStatus(id, DownloadStatus.QUEUED)
+            scheduleLock.withLock { dao.updateStatus(id, DownloadStatus.QUEUED) }
             reschedule()
         }
     }
@@ -172,11 +172,14 @@ internal class DesktopDownloadEngine(
         scope.launch {
             torrents.start()
             torrents.pauseAll()
-            dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK))
-                .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
-                jobs.remove(it.id)?.cancel()
-                dao.updateStatus(it.id, DownloadStatus.PAUSED)
+            scheduleLock.withLock {
+                dao.byStatus(listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.MERGING, DownloadStatus.WAITING_NETWORK))
+                    .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
+                    jobs[it.id]?.cancelAndJoin()
+                    dao.updateStatus(it.id, DownloadStatus.PAUSED)
+                }
             }
+            reschedule()
         }
     }
 
@@ -192,13 +195,15 @@ internal class DesktopDownloadEngine(
     override suspend fun remove(ids: List<Long>) {
         ids.forEach { id ->
             if (torrentRouting.remove(id)) return@forEach
-            jobs.remove(id)?.cancel()
-            val e = dao.get(id) ?: return@forEach
-            if (e.status != DownloadStatus.COMPLETED) {
-                PartFiles.delete(e.filePath, e.id, DesktopDirs.parts)
-                dao.delete(listOf(id))
-            } else {
-                dao.update(e.copy(deletedAt = System.currentTimeMillis()))
+            scheduleLock.withLock {
+                jobs[id]?.cancelAndJoin()
+                val e = dao.get(id) ?: return@withLock
+                if (e.status != DownloadStatus.COMPLETED) {
+                    PartFiles.delete(e.filePath, e.id, DesktopDirs.parts)
+                    dao.delete(listOf(id))
+                } else {
+                    dao.update(e.copy(deletedAt = System.currentTimeMillis()))
+                }
             }
         }
         reschedule()
@@ -214,13 +219,15 @@ internal class DesktopDownloadEngine(
                     if (jobs.size >= max) break
                     if (jobs.containsKey(e.id) || DownloadLater.waiting(e.startAfter, e.wifiOnly, onWifi = true, now = now)) continue
                     dao.updateStatus(e.id, DownloadStatus.RUNNING)
-                    val job = scope.launch { runTask(e.id) }
+                    val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { runTask(e.id) }
                     jobs[e.id] = job
                     job.invokeOnCompletion {
                         jobs.remove(e.id, job)
                         httpSpeeds.update { it - e.id }
+                        _chunks.update { it - e.id }
                         reschedule()
                     }
+                    job.start()
                 }
             }
         }
@@ -238,8 +245,7 @@ internal class DesktopDownloadEngine(
             val work = when {
                 e.slideImages != null -> throw IOException("Photo posts with music can't be saved on desktop yet")
                 e.clipEndMs > e.clipStartMs -> clip(e)
-                e.protocol == StreamProtocol.HLS -> hls(e)
-                else -> http(e)
+                else -> downloadStreams(e)
             }
             dao.updateStatus(id, DownloadStatus.MERGING)
             val finished = finish(dao.get(id) ?: return, work, target)
@@ -268,59 +274,63 @@ internal class DesktopDownloadEngine(
         val base = partBase(e.id)
         val videoPart = File("$base.part")
         val audioPart = File("$base.audio.part")
-        val video = AtomicLong(0)
-        val audio = AtomicLong(0)
-        val totals = longArrayOf(e.totalBytes, e.audioTotalBytes)
-        val refreshLock = Mutex()
+        val progress = TaskProgress(0, 0, e.totalBytes, e.audioTotalBytes)
+        var refreshed = false
         coroutineScope {
-            val ticker = launch {
-                var last = 0L
-                while (isActive) {
-                    delay(500)
-                    val now = video.get() + audio.get()
-                    httpSpeeds.update { it + (e.id to ((now - last) * 2).coerceAtLeast(0)) }
-                    last = now
-                    dao.updateTransfer(e.id, video.get(), audio.get(), totals[0], totals[1])
-                }
+            suspend fun publish() {
+                httpSpeeds.update { it + (e.id to progress.meter.bytesPerSecond()) }
+                _chunks.update { it + (e.id to progress.chunks()) }
+                dao.updateTransfer(e.id, progress.video.get(), progress.audio.get(), progress.videoTotal.get(), progress.audioTotal.get())
             }
-            val v = async { fetchWithRefresh(e.id, false, videoPart, video, refreshLock) { totals[0] = it } }
-            val a = if (e.audioUrl != null) async { fetchWithRefresh(e.id, true, audioPart, audio, refreshLock) { totals[1] = it } } else null
-            v.await(); a?.await()
-            ticker.cancel()
-            dao.updateTransfer(e.id, video.get(), audio.get(), totals[0], totals[1])
+            val ticker = launch { while (isActive) { delay(500); publish() } }
+            try {
+                while (true) {
+                    val current = dao.get(e.id) ?: throw CancellationException("Removed")
+                    try {
+                        coroutineScope {
+                            val v = async { fetchStream(current, false, videoPart, progress) }
+                            val a = current.audioUrl?.let { async { fetchStream(current, true, audioPart, progress) } }
+                            v.await(); a?.await()
+                        }
+                        break
+                    } catch (x: HttpStatusException) {
+                        if (refreshed || x.code !in setOf(403, 410)) throw x
+                        refreshed = true
+                        dao.update(refreshUrls(current) ?: throw x)
+                        progress.videoChunks = emptyList()
+                        progress.audioChunks = emptyList()
+                        progress.audio.set(0)
+                        progress.audioTotal.set(-1)
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) { ticker.cancelAndJoin(); publish() }
+            }
         }
         return videoPart
     }
 
-    private suspend fun fetchWithRefresh(id: Long, isAudio: Boolean, part: File, counter: AtomicLong, refreshLock: Mutex, onTotal: (Long) -> Unit) {
-        var refreshed = false
-        while (true) {
-            val e = dao.get(id) ?: return
-            val url = (if (isAudio) e.audioUrl else e.url) ?: return
-            try {
-                fetch(url, headersOf(e), part, counter, onTotal)
-                return
-            } catch (x: HttpStatusException) {
-                if (refreshed || (x.code != 403 && x.code != 410)) throw x
-                refreshed = true
-                // Links expire after a few hours: ask the site again for this quality and carry on.
-                refreshLock.withLock {
-                    val now = dao.get(id) ?: return
-                    if ((if (isAudio) now.audioUrl else now.url) == url) {
-                        val fresh = refreshUrls(now) ?: throw x
-                        dao.update(fresh)
-                    }
-                }
-                part.delete(); ChunkState.stateFile(part).delete(); File(part.path + ".chunks.tmp").delete()
-            }
+    private suspend fun fetchStream(e: DownloadEntity, isAudio: Boolean, part: File, progress: TaskProgress) {
+        val url = (if (isAudio) e.audioUrl else e.url) ?: return
+        if (e.protocol == StreamProtocol.HLS) diskHls.fetch(url, headersOf(e), part, isAudio, progress)
+        else transport.fetch(url, headersOf(e), part, settings.current().downloadParts,
+            progress.counter(isAudio), progress.totalOf(isAudio), progress.meter) {
+            if (isAudio) progress.audioChunks = it else progress.videoChunks = it
         }
     }
 
     private suspend fun refreshUrls(e: DownloadEntity): DownloadEntity? {
         val page = e.pageUrl ?: return null
-        val options = if (media.canExtract(page)) runCatching { media.details(page, forceRefresh = true).options }.getOrNull()
-        else universal?.takeIf { it.isReady }?.let { u -> runCatching { u.extract(page, headersOf(e)) }.getOrNull()?.options }
-        options ?: return null
+        var pageHeaders = emptyMap<String, String>()
+        val rawOptions = if (media.canExtract(page)) runCatching { media.details(page, forceRefresh = true).options }.getOrNull()
+        else universal?.takeIf { it.isReady }?.let { u ->
+            runCatching { u.extractFresh(page, headersOf(e)) }.getOrNull()?.also { pageHeaders = it.headers }?.options
+        }
+        rawOptions ?: return null
+        val groups = rawOptions.mapNotNull { it.itemId }.distinct()
+        val selectedItem = rawOptions.firstOrNull { it.url == e.url || it.audioUrl == e.audioUrl && e.audioUrl != null }?.itemId
+        if (groups.size > 1 && selectedItem == null) return null
+        val options = if (selectedItem != null) rawOptions.filter { it.itemId == selectedItem } else rawOptions
         val height = e.quality?.substringBefore('p')?.trim()?.toIntOrNull()
         val sameKind = when {
             e.extractAudio -> options.filter { it.extractAudio }
@@ -329,156 +339,53 @@ internal class DesktopDownloadEngine(
         }
         val option = (if (height != null) sameKind.minByOrNull { kotlin.math.abs(it.height - height) } else null)
             ?: sameKind.firstOrNull { o -> e.quality?.let { o.title.contains(it) } == true } ?: sameKind.lastOrNull() ?: return null
-        return e.copy(url = option.url, audioUrl = option.audioUrl, protocol = option.protocol)
-    }
-
-    /** Downloads [url] into [part]: in ranges when the server allows it (resumable, parallel), else front to back. */
-    private suspend fun fetch(url: String, headers: Map<String, String>, part: File, counter: AtomicLong, onTotal: (Long) -> Unit) {
-        val (total, ranges) = probe(url, headers)
-        onTotal(total)
-        if (total > 0 && ranges) {
-            val state = ChunkState.load(part, total)
-            withContext(Dispatchers.IO) { RandomAccessFile(part, "rw").use { if (it.length() != total) it.setLength(total) } }
-            counter.set(state.doneBytes())
-            val queue = ConcurrentLinkedQueue(state.pending())
-            coroutineScope {
-                repeat(SegmentPlan.connectionsFor(total)) {
-                    launch(Dispatchers.IO) {
-                        while (true) {
-                            val i = queue.poll() ?: break
-                            fetchRange(url, headers, part, SegmentPlan.range(i, total), total, counter)
-                            state.markDone(i)
-                        }
-                    }
-                }
-            }
-            // Keep the manifest until task cleanup, including restarts during media merging.
-        } else {
-            if (ChunkState.stateFile(part).exists() || File(part.path + ".chunks.tmp").exists()) {
-                RandomAccessFile(part, "rw").use { it.setLength(0) }
-                ChunkState.stateFile(part).delete()
-                File(part.path + ".chunks.tmp").delete()
-            }
-            fetchSequential(url, headers, part, counter, onTotal)
-        }
-    }
-
-    private suspend fun probe(url: String, headers: Map<String, String>): Pair<Long, Boolean> = withContext(Dispatchers.IO) {
-        http.newCall(request(url, headers).header("Range", "bytes=0-0").build()).execute().use { r ->
-            when {
-                r.code == 206 -> {
-                    val range = ResponseRange.parse(r.header("Content-Range"))
-                        ?: throw IOException("Invalid byte range response")
-                    if (range.first != 0L || range.last != 0L) throw IOException("Unexpected byte range response")
-                    range.total to true
-                }
-                r.isSuccessful -> (r.body.contentLength()) to false
-                else -> throw HttpStatusException(r.code)
+        val headers = linkedMapOf<String, String>()
+        for (source in listOf(headersOf(e), pageHeaders, option.headers)) {
+            source.forEach { (name, value) ->
+                headers.keys.firstOrNull { it.equals(name, true) }?.let(headers::remove)
+                headers[name] = value
             }
         }
+        val encoded = headers.takeIf { it.isNotEmpty() }?.let { JsonObject(it.mapValues { entry -> JsonPrimitive(entry.value) }).toString() }
+        return e.copy(url = option.url, audioUrl = option.audioUrl, protocol = option.protocol, headers = encoded)
     }
 
-    private suspend fun fetchRange(url: String, headers: Map<String, String>, part: File, range: LongRange, total: Long, counter: AtomicLong) {
-        var pos = range.first
-        var attempt = 0
-        while (pos <= range.last) {
-            currentCoroutineContext().ensureActive()
-            try {
-                http.newCall(request(url, headers).header("Range", "bytes=$pos-${range.last}").build()).execute().use { r ->
-                    if (!r.isSuccessful) throw HttpStatusException(r.code)
-                    if (r.code != 206) throw IOException("The server ignored the byte range")
-                    if (ResponseRange.parse(r.header("Content-Range")) != ResponseRange(pos, range.last, total)) {
-                        throw IOException("Unexpected byte range response")
-                    }
-                    RandomAccessFile(part, "rw").use { raf ->
-                        val ch = raf.channel
-                        val buf = ByteArray(64 * 1024)
-                        val input = r.body.byteStream()
-                        while (pos <= range.last) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buf, 0, minOf(buf.size.toLong(), range.last - pos + 1).toInt())
-                            if (n < 0) break
-                            val bytes = ByteBuffer.wrap(buf, 0, n)
-                            var at = pos
-                            while (bytes.hasRemaining()) at += ch.write(bytes, at)
-                            pos += n
-                            counter.addAndGet(n.toLong())
-                            attempt = 0
-                        }
-                        if (pos <= range.last) throw IOException("Connection closed early")
-                    }
-                }
-            } catch (x: IOException) {
-                val fatal = x is HttpStatusException && x.code in 400..499 && x.code != 408 && x.code != 429
-                if (fatal || ++attempt > 5) throw x
-                delay(1000L * attempt)
-            }
+    /** Choose remuxing after recovery, which can change HTTP to HLS or the reverse. */
+    private suspend fun downloadStreams(e: DownloadEntity): File {
+        val video = try { http(e) } catch (_: HlsPlaylistAssemblyRequired) {
+            val current = dao.get(e.id) ?: throw CancellationException("Removed")
+            return remoteHls(current)
         }
-        // Flush outside the network retry loop: a failed disk flush must not mark the chunk complete.
-        RandomAccessFile(part, "rw").use { it.channel.force(false) }
+        val current = dao.get(e.id) ?: throw CancellationException("Removed")
+        return if (current.protocol == StreamProtocol.HLS) hls(current, video) else video
     }
 
-    private suspend fun fetchSequential(url: String, headers: Map<String, String>, part: File, counter: AtomicLong, onTotal: (Long) -> Unit) = withContext(Dispatchers.IO) {
-        var attempt = 0
-        while (true) {
-            val done = if (part.exists()) part.length() else 0L
-            counter.set(done)
-            try {
-                val req = request(url, headers).apply { if (done > 0) header("Range", "bytes=$done-") }.build()
-                http.newCall(req).execute().use { r ->
-                    if (r.code == 416 && done > 0 && r.header("Content-Range") == "bytes */$done") {
-                        onTotal(done)
-                        return@withContext
-                    }
-                    if (!r.isSuccessful) throw HttpStatusException(r.code)
-                    val append = r.code == 206
-                    val expected = if (append) {
-                        val range = ResponseRange.parse(r.header("Content-Range"))
-                            ?: throw IOException("Invalid byte range response")
-                        if (range.first != done || range.last != range.total - 1) throw IOException("Unexpected byte range response")
-                        range.total
-                    } else r.body.contentLength()
-                    onTotal(expected)
-                    if (!append) counter.set(0)
-                    java.io.FileOutputStream(part, append).use { out ->
-                        val input = r.body.byteStream()
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            counter.addAndGet(n.toLong())
-                            ensureActive()
-                        }
-                    }
-                    if (expected > 0 && counter.get() != expected) throw IOException("Connection closed early")
-                    onTotal(counter.get())
-                }
-                return@withContext
-            } catch (x: HttpStatusException) {
-                throw x
-            } catch (x: IOException) {
-                if (++attempt > 5) throw x
-                delay(1000L * attempt)
-            }
-        }
-    }
-
-    private fun request(url: String, headers: Map<String, String>) = Request.Builder().url(url).apply {
-        headers.forEach { (k, v) -> if (!k.equals("Range", true) && !k.equals("Accept-Encoding", true)) header(k, v) }
-        header("Accept-Encoding", "identity")
-        if (headers.keys.none { it.equals("User-Agent", true) }) header("User-Agent", USER_AGENT)
-    }
-
-    /** HLS (.m3u8): ffmpeg fetches the segments (and decrypts AES-128) straight into an MP4. */
-    private suspend fun hls(e: DownloadEntity): File {
+    /** ffmpeg preserves discontinuities and changing maps rather than concatenating incompatible bytes. */
+    private suspend fun remoteHls(e: DownloadEntity): File {
         val out = File(partBase(e.id) + ".hls.mp4")
         val args = buildList {
             addAll(inputArgs(e.url, headersOf(e)))
-            e.audioUrl?.let { addAll(inputArgs(it, headersOf(e))); addAll(listOf("-map", "0:v:0?", "-map", "1:a:0?")) }
-            addAll(listOf("-c", "copy", "-bsf:a", "aac_adtstoasc", out.path))
+            e.audioUrl?.let {
+                addAll(inputArgs(it, headersOf(e)))
+                addAll(listOf("-map", "0:v:0?", "-map", "1:a:0?"))
+            }
+            addAll(listOf("-c", "copy", out.path))
         }
         ffmpeg(args, e.durationSec.toDouble(), e.id)
+        return out
+    }
+
+    /** Fetch HLS segments concurrently on disk, then let ffmpeg remux local streams only. */
+    private suspend fun hls(current: DownloadEntity, video: File): File {
+        val out = File(partBase(current.id) + ".hls.mp4")
+        val args = buildList {
+            addAll(listOf("-i", video.path))
+            current.audioUrl?.let {
+                addAll(listOf("-i", partBase(current.id) + ".audio.part", "-map", "0:v:0?", "-map", "1:a:0?"))
+            }
+            addAll(listOf("-c", "copy", "-bsf:a", "aac_adtstoasc", out.path))
+        }
+        ffmpeg(args, current.durationSec.toDouble(), current.id)
         return out
     }
 
@@ -502,6 +409,7 @@ internal class DesktopDownloadEngine(
         add("-user_agent"); add(ua)
         val other = headers.filterKeys { !it.equals("User-Agent", true) }
         if (other.isNotEmpty()) { add("-headers"); add(other.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }) }
+        addAll(listOf("-rw_timeout", "20000000"))
         add("-i"); add(url)
     }
 
@@ -578,7 +486,10 @@ internal class DesktopDownloadEngine(
             log.delete()
             throw IOException("ffmpeg isn't installed. Install it (e.g. 'sudo dnf install ffmpeg' or 'sudo apt install ffmpeg') and tap retry", x)
         }
-        val kill = currentCoroutineContext().job.invokeOnCompletion { if (p.isAlive) p.destroyForcibly() }
+        kotlinx.coroutines.coroutineScope {
+        val kill = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try { kotlinx.coroutines.awaitCancellation() } finally { if (p.isAlive) p.destroyForcibly() }
+        }
         try {
             var timeUs = 0L
             var size = 0L
@@ -603,9 +514,10 @@ internal class DesktopDownloadEngine(
                 throw IOException(if ("403" in err) "HTTP 403" else "ffmpeg failed ($code): $err")
             }
         } finally {
-            kill.dispose()
+            kill.cancel()
             if (p.isAlive) p.destroyForcibly()
             log.delete()
+        }
         }
     }
 

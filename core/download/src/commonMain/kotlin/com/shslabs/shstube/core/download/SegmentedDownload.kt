@@ -155,7 +155,10 @@ internal class MultipartState private constructor(
     suspend fun mergeInto(part: File) {
         val context = kotlinx.coroutines.currentCoroutineContext()
         val buffer = ByteArray(128 * 1024)
-        FileOutputStream(part).use { out ->
+        java.io.RandomAccessFile(part, "rw").use { out ->
+            // Reserve the final length before copying; an interrupted merge is never a valid prefix.
+            out.setLength(total)
+            out.seek(0)
             for (i in 0 until count) {
                 context.ensureActive()
                 if (file(i).length() != size(i)) throw IOException("Incomplete download part $i")
@@ -171,6 +174,9 @@ internal class MultipartState private constructor(
             out.fd.sync()
         }
         if (part.length() != total) throw IOException("Incorrect merged download size")
+        // Reassembly restored the original stream after a killed, destructive in-place media merge.
+        val marker = File(part.path + ".merging")
+        if (marker.exists() && !marker.delete()) throw IOException("Could not reset interrupted merge")
     }
 
     companion object {
@@ -256,27 +262,40 @@ internal class TaskProgress(video: Long, audio: Long, videoTotal: Long, audioTot
     val videoTotal = AtomicLong(videoTotal)
     val audioTotal = AtomicLong(audioTotal)
     val meter = SpeedMeter()
+    @Volatile var videoChunks: List<DownloadChunk> = emptyList()
+    @Volatile var audioChunks: List<DownloadChunk> = emptyList()
 
+    @Synchronized fun chunks(): List<DownloadChunk> {
+        val video = videoChunks
+        val audio = audioChunks
+        val shift = (video.maxOfOrNull { it.index } ?: -1) + 1
+        return video + audio.map { it.copy(index = it.index + shift) }
+    }
     fun counter(isAudio: Boolean) = if (isAudio) audio else video
     fun totalOf(isAudio: Boolean) = if (isAudio) audioTotal else videoTotal
 }
 
 /** Thread-safe bytes/second over a sliding 2 s window. */
 internal class SpeedMeter {
-    private val window = ArrayDeque<Pair<Long, Int>>()
+    private val window = ArrayDeque<Pair<Long, Long>>()
 
     @Synchronized fun add(n: Int) {
-        val now = System.currentTimeMillis()
-        window.addLast(now to n)
+        val now = System.nanoTime() / 1_000_000
+        // Aggregate 100 ms buckets: even a very fast LAN cannot grow this queue per read.
+        val bucket = now / 100 * 100
+        if (window.lastOrNull()?.first == bucket) {
+            val last = window.removeLast()
+            window.addLast(bucket to last.second + n)
+        } else window.addLast(bucket to n.toLong())
         while (window.isNotEmpty() && now - window.first().first > 2000) window.removeFirst()
     }
 
     @Synchronized fun bytesPerSecond(): Long {
         if (window.isEmpty()) return 0
-        val now = System.currentTimeMillis()
+        val now = System.nanoTime() / 1_000_000
         while (window.isNotEmpty() && now - window.first().first > 2000) window.removeFirst()
         if (window.isEmpty()) return 0
         val span = (now - window.first().first).coerceAtLeast(250)
-        return window.sumOf { it.second.toLong() } * 1000 / span
+        return window.sumOf { it.second } * 1000 / span
     }
 }

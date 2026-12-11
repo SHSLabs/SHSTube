@@ -60,9 +60,11 @@ class MultipartDownloadTest {
             state.file(i).writeBytes(expected.copyOfRange(range.first.toInt(), range.last.toInt() + 1))
         }
         part.writeText("interrupted merge")
+        val mergeMarker = File(part.path + ".merging").apply { writeText("1") }
         val restored = MultipartState.load(part, expected.size.toLong(), 4, null)
         assertTrue(restored.pending().isEmpty())
         restored.mergeInto(part)
+        assertFalse(mergeMarker.exists())
         assertArrayEquals(expected, part.readBytes())
         assertTrue((0 until restored.count).all { restored.file(it).exists() })
         // A restart during post-processing can rebuild the stream without another HTTP request.

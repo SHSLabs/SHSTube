@@ -1,12 +1,16 @@
 package com.shslabs.shstube.core.extractor
 
 import com.shslabs.shstube.core.common.QtLog
+import com.shslabs.shstube.core.common.RequestCache
 import com.shslabs.shstube.core.model.FormatKind
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -25,27 +29,17 @@ class InstagramFetcher(
     private val fallback: UniversalExtractor? = null,
 ) {
     private val http = client.newBuilder().callTimeout(8, TimeUnit.SECONDS).followRedirects(false).build()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private data class Key(val api: String, val headers: Map<String, String>, val videoOnly: Boolean)
-    private data class Read(val post: InstagramPost?, val finishedAt: Long)
-    private val reads = linkedMapOf<Key, Deferred<Read>>()
+    private val reads = RequestCache<Key, InstagramPost?>(20)
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun read(url: String): InstagramPost? {
         val api = InstagramReader.requestApiUrl(url) ?: return null
-        val key = Key(api, session.headersFor(api), InstagramReader.isVideoPermalink(url))
-        // A share, page completion and manual Download can race. They share one bounded read, including misses.
-        val task = synchronized(reads) {
-            reads.entries.removeAll { (_, task) ->
-                task.isCompleted && runCatching {
-                    val read = task.getCompleted()
-                    System.currentTimeMillis() - read.finishedAt > if (read.post == null) 30_000 else 120_000
-                }.getOrDefault(true)
-            }
-            reads[key] ?: scope.async {
+        val key = Key(api, session.headersFor(api).toMap(), InstagramReader.isVideoPermalink(url))
+        return reads.get(key, ttlMillis = { if (it == null) 30_000 else 120_000 }) {
+            withContext(Dispatchers.IO) {
                 val started = System.currentTimeMillis()
-                val csrf = key.headers["Cookie"]?.split(';')?.map { it.trim() }
-                    ?.firstOrNull { it.startsWith("csrftoken=") }?.substringAfter('=')
+                val csrf = key.headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value
+                    ?.split(';')?.map { it.trim() }?.firstOrNull { it.startsWith("csrftoken=") }?.substringAfter('=')
                 val apiHeaders = key.headers + InstagramReader.API_HEADERS +
                     (csrf?.let { mapOf("X-CSRFToken" to it) } ?: emptyMap()) + mapOf(
                         "Accept" to "application/json", "Referer" to url, "Origin" to "https://www.instagram.com",
@@ -58,20 +52,17 @@ class InstagramFetcher(
                             ?.let(InstagramReader::parseEmbed)?.takeIf(::matchesPermalink)
                     }
                 QtLog.i("InstagramTiming", "reader ${if (post == null) "miss" else "success"} in ${System.currentTimeMillis() - started} ms")
-                Read(post, System.currentTimeMillis())
-            }.also {
-                if (reads.size >= 20) reads.entries.firstOrNull { it.value.isCompleted }?.let { reads.remove(it.key) }
-                reads[key] = it
+                post
             }
         }
-        return task.await().post
     }
 
     /** The site engine is a fallback for API/schema misses, never generic poster-image discovery. */
     suspend fun readVideoFallback(url: String): ExtractedPage? {
         if (!InstagramReader.isSupportedUrl(url)) return null
         val page = fallback?.extract(url, session.headersFor(url) + ("Referer" to url)) ?: return null
-        if (page.options.none { it.kind == FormatKind.VIDEO }) return null
+        if (page.options.none { it.kind == FormatKind.VIDEO || it.kind == FormatKind.IMAGE }) return null
+        if (InstagramReader.isVideoPermalink(url) && page.options.none { it.kind == FormatKind.VIDEO }) return null
         // An origin's login cookie must never be copied to a CDN URL by the site engine's headers.
         val sharedHeaders = page.headers.filterKeys { !it.equals("Cookie", ignoreCase = true) }
         return page.copy(headers = sharedHeaders, options = page.options.map { option ->
@@ -90,10 +81,23 @@ class InstagramFetcher(
         return first.filter { (key, value) -> !key.equals("Cookie", ignoreCase = true) || scoped.all { it[key] == value } } + ("Referer" to pageUrl)
     }
 
-    private fun get(url: String, headers: Map<String, String>): String? = try {
+    private suspend fun get(url: String, headers: Map<String, String>): String? = coroutineScope {
         val request = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
-        http.newCall(request).execute().use { response -> if (response.isSuccessful) response.body.string() else null }
-    } catch (_: java.io.IOException) {
-        null
+        val call = http.newCall(request)
+        val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val maxBytes = 4L * 1024 * 1024
+                if (response.body.contentLength() > maxBytes) return@use null
+                val source = response.body.source()
+                if (source.request(maxBytes + 1)) null else source.readUtf8()
+            }
+        } catch (_: java.io.IOException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } finally { cancellation.cancel() }
     }
 }

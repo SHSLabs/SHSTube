@@ -11,8 +11,8 @@ internal expect fun deviceCountry(scope: org.koin.core.scope.Scope): String
 val extractorModule = module {
     single {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }

@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat
 import java.io.File
 
 internal class AndroidTorrentPlatform(private val context: Context, private val network: NetworkMonitor) : TorrentPlatform {
+    init { configureTransferBudget(context) }
     override val stateDirectory = File(context.noBackupFilesDir, "torrents/state")
     override val stagingDirectory = File(context.noBackupFilesDir, "torrents/payload")
     private var foreground = false

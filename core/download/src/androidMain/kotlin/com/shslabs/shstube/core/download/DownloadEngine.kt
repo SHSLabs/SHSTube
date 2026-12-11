@@ -13,7 +13,6 @@ import com.shslabs.shstube.core.database.DownloadDao
 import com.shslabs.shstube.core.database.DownloadEntity
 import com.shslabs.shstube.core.database.asModel
 import com.shslabs.shstube.core.extractor.HlsClient
-import com.shslabs.shstube.core.extractor.HlsPlaylist
 import com.shslabs.shstube.core.model.StreamProtocol
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -25,7 +24,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,13 +36,10 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -56,10 +51,8 @@ import kotlinx.coroutines.coroutineScope
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
-import okhttp3.Request
 import java.io.File
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -85,11 +78,15 @@ internal class DownloadEngine(
     private val torrents: TorrentManager,
 ) : DownloadManager {
 
+    init { configureTransferBudget(context) }
+
     // HTTP/1.1 only: each ranged chunk gets its own TCP connection instead of sharing one HTTP/2 connection,
     // which is what makes parallel chunks faster on CDNs that cap per-connection throughput.
     private val http = client.newBuilder()
         .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
     private val limiter = RateLimiter { settings.current().speedLimitKbps * 1024L }
@@ -103,14 +100,17 @@ internal class DownloadEngine(
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val netDispatcher = Dispatchers.IO.limitedParallelism(TRANSFERS + 4)
-    private val transfers = kotlinx.coroutines.sync.Semaphore(TRANSFERS)
+    private val transfers = kotlinx.coroutines.sync.Semaphore(TransferBudget.transfers())
     private val mergeLock = Mutex()
+    private val transport = ParallelHttpDownloader(http, transfers, mergeLock, consume = { limiter.consume(it) })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val scheduleLock = Mutex()
     private val torrentRouting = TorrentDownloadRouting(dao, torrents)
     private val _speeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
     override val speeds: StateFlow<Map<Long, Long>> = torrentAwareSpeeds(_speeds, dao, torrents, scope)
+    private val _chunks = MutableStateFlow<Map<Long, List<DownloadChunk>>>(emptyMap())
+    override val chunks: StateFlow<Map<Long, List<DownloadChunk>>> = _chunks
     @Volatile private var started = false
 
     override fun start() {
@@ -425,6 +425,7 @@ internal class DownloadEngine(
         } finally {
             currentCoroutineContext()[Job]?.let { jobs.remove(id, it) }
             _speeds.update { it - id }
+            _chunks.update { it - id }
             reschedule()
         }
     }
@@ -488,8 +489,10 @@ internal class DownloadEngine(
                 swapped = true
                 refreshUrls(e, compatibleOnly = true) ?: throw ex
             } finally {
-                ticker.cancel()
-                publish(id, progress)
+                withContext(NonCancellable) {
+                    ticker.cancelAndJoin()
+                    publish(id, progress)
+                }
             }
         }
     }
@@ -498,16 +501,33 @@ internal class DownloadEngine(
     private suspend fun download(id: Long, videoPart: File, audioPart: File): DownloadEntity = coroutineScope {
         val start = dao.get(id) ?: throw CancellationException("Removed")
         val progress = TaskProgress(start.downloadedBytes, start.audioDownloadedBytes.coerceAtLeast(0), start.totalBytes, start.audioTotalBytes)
-        val refreshLock = Mutex()
         val ticker = launch { while (isActive) { delay(500); publish(id, progress) } }
+        var refreshed = false
         try {
-            coroutineScope {
-                listOfNotNull(
-                    async { fetchWithRefresh(id, isAudio = false, videoPart, progress, refreshLock) },
-                    start.audioUrl?.let { async { fetchWithRefresh(id, isAudio = true, audioPart, progress, refreshLock) } },
-                ).awaitAll()
-                // A refresh can turn a single file into separate video + audio.
-                if (start.audioUrl == null && dao.get(id)?.audioUrl != null) fetchWithRefresh(id, isAudio = true, audioPart, progress, refreshLock)
+            while (true) {
+                val current = dao.get(id) ?: throw CancellationException("Removed")
+                try {
+                    // Cancel and join both streams before refreshing or resetting either layout.
+                    coroutineScope {
+                        suspend fun stream(url: String, isAudio: Boolean, part: File) {
+                            if (current.protocol == StreamProtocol.HLS) fetchHls(url, isAudio, part, headersOf(current), progress)
+                            else fetch(url, isAudio, part, headersOf(current), progress)
+                        }
+                        listOfNotNull(
+                            async { stream(current.url, false, videoPart) },
+                            current.audioUrl?.let { async { stream(it, true, audioPart) } },
+                        ).awaitAll()
+                    }
+                    break
+                } catch (ex: HttpStatusException) {
+                    if (refreshed || ex.code !in setOf(403, 410)) throw ex
+                    refreshed = true
+                    refreshUrls(current, compatibleOnly = false) ?: throw ex
+                    progress.videoChunks = emptyList()
+                    progress.audioChunks = emptyList()
+                    progress.audio.set(0)
+                    progress.audioTotal.set(-1)
+                }
             }
         } finally {
             withContext(NonCancellable) {
@@ -521,6 +541,7 @@ internal class DownloadEngine(
     private suspend fun publish(id: Long, p: TaskProgress) {
         dao.updateTransfer(id, p.video.get(), p.audio.get(), p.videoTotal.get(), p.audioTotal.get())
         _speeds.update { it + (id to p.meter.bytesPerSecond()) }
+        _chunks.update { it + (id to p.chunks()) }
         notifier.refresh(true)
     }
 
@@ -549,15 +570,31 @@ internal class DownloadEngine(
         val urls = Json.parseToJsonElement(e.slideImages!!).jsonArray.map { it.jsonPrimitive.content }
         val work = File(partsDir(), "task-${e.id}").apply { mkdirs() }
         try {
-            fun fetch(url: String, to: File): File {
-                http.newCall(request(url, headers, null)).execute().use { r ->
-                    if (!r.isSuccessful) throw HttpStatusException(r.code)
-                    to.outputStream().use { r.body.byteStream().copyTo(it) }
+            val progress = TaskProgress(0, 0, e.totalBytes, -1)
+            val photoCounters = ConcurrentHashMap<Int, AtomicLong>()
+            val ticker = launch {
+                while (isActive) {
+                    delay(500)
+                    progress.video.set(photoCounters.values.sumOf { it.get() })
+                    publish(e.id, progress)
                 }
-                return to
             }
-            val pictures = urls.mapIndexed { i, u -> fetch(u, File(work, "pic$i")) }
-            val music = fetch(e.url, File(work, "music"))
+            val pictures: List<File>
+            val music = File(work, "music")
+            try {
+                pictures = coroutineScope {
+                    val pictureFiles = urls.mapIndexed { i, url -> async {
+                        val file = File(work, "pic$i")
+                        val counter = AtomicLong().also { photoCounters[i] = it }
+                        transport.fetch(url, headers, file, settings.current().downloadParts, counter, AtomicLong(-1), progress.meter)
+                        file
+                    } }
+                    val song = async { transport.fetch(e.url, headers, music, settings.current().downloadParts, progress.audio, progress.audioTotal, progress.meter) }
+                    val result = pictureFiles.awaitAll()
+                    song.await()
+                    result
+                }
+            } finally { ticker.cancelAndJoin() }
             dao.updateStatus(e.id, DownloadStatus.MERGING)
             notifier.refresh(true)
             val out = mergeLock.withLock { SlideshowMaker.make(context, pictures, music, File(work, "out.mp4")) }
@@ -565,7 +602,8 @@ internal class DownloadEngine(
                 dao.get(e.id)?.let { cur -> dao.update(cur.copy(filePath = it.absolutePath, mimeType = "video/mp4", type = ContentType.VIDEO)) }
             }
         } finally {
-            work.deleteRecursively()
+            // Numbered ranges remain resumable when the slideshow is paused.
+            if (currentCoroutineContext().isActive) work.deleteRecursively()
         }
     }
 
@@ -726,31 +764,6 @@ internal class DownloadEngine(
     }.orEmpty()
 
     /**
-     * Downloads one stream. When its link expired (403/410) on any site, the page is extracted again and the
-     * download continues with fresh links. The two streams of a task share [refreshLock] so they refresh once.
-     */
-    private suspend fun fetchWithRefresh(id: Long, isAudio: Boolean, part: File, progress: TaskProgress, refreshLock: Mutex) {
-        var refreshed = false
-        while (true) {
-            val e = dao.get(id) ?: return
-            val url = (if (isAudio) e.audioUrl else e.url) ?: return
-            try {
-                if (e.protocol == StreamProtocol.HLS) fetchHls(url, isAudio, part, headersOf(e), progress)
-                else fetch(url, isAudio, part, headersOf(e), progress)
-                return
-            } catch (ex: HttpStatusException) {
-                if (ex.code != 403 && ex.code != 410 || refreshed) throw ex
-                refreshed = true
-                refreshLock.withLock {
-                    val cur = dao.get(id) ?: throw ex
-                    // The other stream may have refreshed already.
-                    if ((if (isAudio) cur.audioUrl else cur.url) == url) refreshUrls(cur, compatibleOnly = false) ?: throw ex
-                }
-            }
-        }
-    }
-
-    /**
      * Re-extracts the page and stores fresh links for the closest matching format. With [compatibleOnly] the
      * current format is skipped (it couldn't be saved) and the partial files are discarded.
      */
@@ -758,13 +771,18 @@ internal class DownloadEngine(
         val page = e.pageUrl ?: return null
         val headers = headersOf(e)
         var pageHeaders = emptyMap<String, String>()
-        val options = if (media.canExtract(page)) {
+        val rawOptions = if (media.canExtract(page)) {
             runCatching { media.details(page, forceRefresh = true).options }.getOrNull()
         } else {
             universal?.takeIf { it.isReady }?.let { u ->
-                runCatching { u.extract(page, headers) }.getOrNull()?.also { pageHeaders = it.headers }?.options
+                runCatching { u.extractFresh(page, headers) }.getOrNull()?.also { pageHeaders = it.headers }?.options
             }
         } ?: return null
+        val groups = rawOptions.mapNotNull { it.itemId }.distinct()
+        val selectedItem = rawOptions.firstOrNull { it.url == e.url || it.audioUrl == e.audioUrl && e.audioUrl != null }?.itemId
+        // Without a persisted carousel item id, a changed signed URL cannot identify the requested child.
+        if (groups.size > 1 && selectedItem == null) return null
+        val options = if (selectedItem != null) rawOptions.filter { it.itemId == selectedItem } else rawOptions
         val height = e.quality?.substringBefore('p')?.trim()?.toIntOrNull()
         val sameKind = when {
             e.extractAudio -> options.filter { it.extractAudio }.ifEmpty { options.filter { it.mimeType.startsWith("video/") } }
@@ -782,13 +800,18 @@ internal class DownloadEngine(
             ?: candidates.firstOrNull { o -> e.quality?.let { q -> o.title.contains(q) } == true }
             ?: candidates.firstOrNull()
             ?: return null
-        val mergedHeaders = (headers + pageHeaders).takeIf { it.isNotEmpty() }
+        val merged = linkedMapOf<String, String>()
+        for (source in listOf(headers, pageHeaders, option.headers)) source.forEach { (name, value) ->
+            merged.keys.firstOrNull { it.equals(name, true) }?.let(merged::remove)
+            merged[name] = value
+        }
+        val mergedHeaders = merged.takeIf { it.isNotEmpty() }
             ?.let { h -> JsonObject(h.mapValues { JsonPrimitive(it.value) }).toString() }
         val cur = dao.get(e.id) ?: e
         val sameFormat = !compatibleOnly && option.protocol == cur.protocol && (option.audioUrl != null) == (cur.audioUrl != null)
         val quality = if (height != null && option.height > 0) "${option.height}p" else cur.quality
         // Another quality is saved under its own name: "Title(1080p).mp4", never the "(2160p)" first asked for.
-        val path = cur.quality?.takeIf { !sameFormat && quality != it && cur.filePath.contains("($it)") }
+        val path = cur.quality?.takeIf { compatibleOnly && !sameFormat && quality != it && cur.filePath.contains("($it)") }
             ?.let { cur.filePath.replace("($it)", "($quality)") }
             ?.takeIf { !File(it).exists() && dao.countWithPath(it) == 0 } ?: cur.filePath
         val updated = cur.copy(
@@ -804,292 +827,18 @@ internal class DownloadEngine(
         return updated
     }
 
-    private data class Probe(val total: Long, val ranges: Boolean, val validator: String? = null)
-    private class RangeNotSupportedException : IOException("The server no longer supports the requested byte range")
+    private fun request(url: String, headers: Map<String, String>, range: String?) =
+        ParallelHttpDownloader.request(url, headers, range)
 
-    /** Cancel blocking socket reads when the task is paused, removed, or another part fails. */
-    private suspend fun <T> execute(request: Request, block: suspend (okhttp3.Response) -> T): T = coroutineScope {
-        val call = http.newCall(request)
-        val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() } finally { call.cancel() }
-        }
-        try {
-            call.execute().use { block(it) }
-        } catch (ex: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw ex
-        } finally {
-            cancellation.cancel()
+    private suspend fun fetch(url: String, isAudio: Boolean, part: File, headers: Map<String, String>, p: TaskProgress) {
+        transport.fetch(url, headers, part, settings.current().downloadParts, p.counter(isAudio), p.totalOf(isAudio), p.meter) {
+            if (isAudio) p.audioChunks = it else p.videoChunks = it
         }
     }
 
-    /** Exact size and range support from a one-byte request, not just an Accept-Ranges advertisement. */
-    private suspend fun probe(url: String, headers: Map<String, String>): Probe = transfers.withPermit {
-        try {
-            execute(request(url, headers, "bytes=0-0")) { r ->
-                val validator = r.header("ETag")?.takeUnless { it.startsWith("W/", ignoreCase = true) }
-                    ?: r.header("Last-Modified")
-                when {
-                    r.code == 416 || r.code == 400 || r.code == 405 || r.code == 501 -> Probe(-1, false)
-                    !r.isSuccessful -> throw HttpStatusException(r.code)
-                    r.code == 206 -> {
-                        val range = ResponseRange.parse(r.header("Content-Range"))
-                        if (range == null || range.first != 0L || range.last != 0L) Probe(-1, false)
-                        else Probe(range.total, true, validator)
-                    }
-                    else -> Probe(r.body.contentLength(), false, validator)
-                }
-            }
-        } catch (e: java.net.ProtocolException) {
-            currentCoroutineContext().ensureActive()
-            Probe(-1, false)
-        }
-    }
-
-    private fun request(url: String, headers: Map<String, String>, range: String?): Request = Request.Builder().url(url)
-        .header("User-Agent", headers["User-Agent"] ?: UA)
-        .apply {
-            headers.forEach { (k, v) -> if (!k.equals("User-Agent", true) && !k.equals("Range", true) && !k.equals("Accept-Encoding", true)) header(k, v) }
-            header("Accept-Encoding", "identity")
-            range?.let { header("Range", it) }
-        }
-        .build()
-
-    /** Download within the existing task/transfer pool, then hand the ordered stream to finish(). */
-    private suspend fun fetch(url: String, isAudio: Boolean, part: File, headers: Map<String, String>, p: TaskProgress) = withContext(netDispatcher) {
-        val probe = probe(url, headers)
-        val counter = p.counter(isAudio)
-        val configured = settings.current().downloadParts
-        val hasParts = MultipartState.directory(part).exists()
-        val hasChunks = ChunkState.stateFile(part).exists() || File(part.path + ".chunks.tmp").exists()
-        // Finish an existing layout even when the setting was reduced to one while paused.
-        if (probe.total <= 0 || !probe.ranges || (!hasParts && !hasChunks && SegmentPlan.connectionsFor(probe.total, configured) == 1)) {
-            if (hasParts || hasChunks) discardRangedParts(part)
-            transfers.withPermit { fetchSequential(url, part, headers, probe, counter, p.totalOf(isAudio), p.meter) }
-            return@withContext
-        }
-        p.totalOf(isAudio).set(probe.total)
-        val state = MultipartState.load(part, probe.total, configured, probe.validator)
-        counter.set(state.downloadedBytes())
-        try {
-            coroutineScope {
-                state.pending().map { i ->
-                    launch {
-                        transfers.withPermit { fetchChunk(url, headers, state, i, probe.validator, counter, p.meter) }
-                    }
-                }.joinAll()
-            }
-        } catch (ex: RangeNotSupportedException) {
-            // All sibling writers have stopped before discarding their non-contiguous bytes.
-            currentCoroutineContext().ensureActive()
-            discardRangedParts(part)
-            counter.set(0)
-            transfers.withPermit { fetchSequential(url, part, headers, Probe(-1, false), counter, p.totalOf(isAudio), p.meter) }
-            return@withContext
-        }
-        // Serialize disk-heavy merging using the engine's existing merge lock. Source parts survive
-        // cancellation or process death, so a partial merge is safely overwritten on the next run.
-        mergeLock.withLock { state.mergeInto(part) }
-    }
-
-    private fun discardRangedParts(part: File) {
-        RandomAccessFile(part, "rw").use { it.setLength(0) }
-        val directory = MultipartState.directory(part)
-        if (directory.exists() && !directory.deleteRecursively()) throw IOException("Could not discard download parts")
-        for (file in listOf(ChunkState.stateFile(part), File(part.path + ".chunks.tmp"))) {
-            if (file.exists() && !file.delete()) throw IOException("Could not discard download state")
-        }
-    }
-
-    /** A numbered part's length, rather than an in-memory offset, survives pause and process death. */
-    private suspend fun fetchChunk(url: String, headers: Map<String, String>, state: MultipartState, i: Int, validator: String?, counter: AtomicLong, meter: SpeedMeter) {
-        val range = state.range(i)
-        val progress = state.progress[i]
-        var attempt = 0
-        val buf = ByteArray(128 * 1024)
-        RandomAccessFile(state.file(i), "rw").use { output ->
-            try {
-                while (progress.get() < state.size(i)) {
-                    currentCoroutineContext().ensureActive()
-                    try {
-                        val pos = range.first + progress.get()
-                        val req = request(url, headers, "bytes=$pos-${range.last}").newBuilder()
-                            .apply { validator?.let { header("If-Range", it) } }.build()
-                        execute(req) { resp ->
-                            if (resp.code == 200 || resp.code == 416 || resp.code == 400 || resp.code == 405 || resp.code == 501) throw RangeNotSupportedException()
-                            if (!resp.isSuccessful) throw HttpStatusException(resp.code)
-                            val receivedValidator = resp.header("ETag")?.takeUnless { it.startsWith("W/", ignoreCase = true) }
-                                ?: resp.header("Last-Modified")
-                            if (validator != null && receivedValidator != null && receivedValidator != validator) throw RangeNotSupportedException()
-                            val received = ResponseRange.parse(resp.header("Content-Range"))
-                            if (resp.code != 206 || received != ResponseRange(pos, range.last, state.total)) throw RangeNotSupportedException()
-                            val expected = range.last - pos + 1
-                            if (resp.body.contentLength() >= 0 && resp.body.contentLength() != expected) throw RangeNotSupportedException()
-                            output.seek(progress.get())
-                            val input = resp.body.byteStream()
-                            while (progress.get() < state.size(i)) {
-                                currentCoroutineContext().ensureActive()
-                                val n = input.read(buf, 0, minOf(buf.size.toLong(), state.size(i) - progress.get()).toInt())
-                                if (n < 0) break
-                                output.write(buf, 0, n)
-                                progress.addAndGet(n.toLong())
-                                counter.addAndGet(n.toLong())
-                                meter.add(n)
-                                limiter.consume(n)
-                                attempt = 0
-                            }
-                        }
-                        if (progress.get() < state.size(i)) throw IOException("Connection closed early")
-                    } catch (ex: IOException) {
-                        currentCoroutineContext().ensureActive()
-                        val fatal = ex is RangeNotSupportedException || ex is HttpStatusException && ex.code in 400..499 && ex.code != 408 && ex.code != 429
-                        if (fatal || ++attempt > 5) throw ex
-                        delay(600L * attempt)
-                    }
-                }
-            } finally {
-                output.fd.sync()
-            }
-        }
-    }
-
-    /** Front-to-back download for small files or servers without usable ranges. */
-    private suspend fun fetchSequential(url: String, part: File, headers: Map<String, String>, probe: Probe, counter: AtomicLong, totalRef: AtomicLong, meter: SpeedMeter) {
-        var done = if (probe.ranges && part.exists() && (probe.total <= 0 || part.length() <= probe.total)) part.length() else 0L
-        var total = probe.total
-        counter.set(done)
-        totalRef.set(total)
-        if (total > 0 && done == total) return
-        RandomAccessFile(part, "rw").use { raf ->
-            raf.setLength(done)
-            raf.seek(done)
-            try {
-                val req = request(url, headers, if (done > 0) "bytes=$done-" else null).newBuilder()
-                    .apply { if (done > 0) probe.validator?.let { header("If-Range", it) } }.build()
-                execute(req) { resp ->
-                    if (!resp.isSuccessful) throw HttpStatusException(resp.code)
-                    if (resp.code == 206) {
-                        val range = ResponseRange.parse(resp.header("Content-Range"))
-                            ?: throw IOException("Invalid byte range response")
-                        if (range.first != done || range.last != range.total - 1) throw IOException("Unexpected byte range response")
-                        total = range.total
-                        totalRef.set(total)
-                    }
-                    if (resp.code == 200) {
-                        if (done > 0) {
-                            // Server ignored Range or the representation changed: restart from scratch.
-                            raf.setLength(0); raf.seek(0); done = 0; counter.set(0)
-                        }
-                        total = resp.body.contentLength()
-                        totalRef.set(total)
-                    }
-                    val input = resp.body.byteStream()
-                    val buf = ByteArray(128 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        if (total >= 0 && n.toLong() > total - done) throw IOException("Unexpected download size")
-                        raf.write(buf, 0, n)
-                        done += n
-                        counter.addAndGet(n.toLong())
-                        meter.add(n)
-                        limiter.consume(n)
-                    }
-                }
-            } finally {
-                raf.fd.sync()
-            }
-        }
-        if (total >= 0 && done != total) throw IOException("Connection closed early")
-        totalRef.set(done)
-    }
-
-    /**
-     * Downloads every segment of an HLS media playlist into [part], in order, [HLS_PARALLEL] at a time.
-     * Progress ("segments done" + byte offset) is kept in [part].idx so pauses resume mid-stream.
-     */
     private suspend fun fetchHls(url: String, isAudio: Boolean, part: File, headers: Map<String, String>, p: TaskProgress) {
-        val playlist = hls.loadMedia(url, headers)
-        if (!playlist.endList) throw IOException("Live streams can't be downloaded")
-        val segments = playlist.segments
-        if (segments.isEmpty()) throw IOException("Empty playlist")
-        val idx = File(part.path + ".idx")
-        var done = 0
-        var offset = 0L
-        idx.takeIf { it.exists() && part.exists() }?.readText()?.split(' ')?.let { v ->
-            done = v.getOrNull(0)?.toIntOrNull() ?: 0
-            offset = v.getOrNull(1)?.toLongOrNull() ?: 0
-        }
-        if (done == 0) { part.delete(); offset = 0 }
-        val counter = p.counter(isAudio)
-        val totalRef = p.totalOf(isAudio)
-        counter.set(offset)
-        val keys = ConcurrentHashMap<String, ByteArray>()
-        RandomAccessFile(part, "rw").use { raf ->
-            raf.setLength(offset)
-            raf.seek(offset)
-            val init = playlist.init
-            if (done == 0 && init != null) {
-                val bytes = fetchSegment(init, headers, keys)
-                raf.write(bytes); offset += bytes.size
-            }
-            while (done < segments.size) {
-                currentCoroutineContext().ensureActive()
-                val batch = segments.subList(done, minOf(done + HLS_PARALLEL, segments.size))
-                val results = coroutineScope {
-                    batch.map { seg -> async(netDispatcher) { transfers.withPermit { fetchSegment(seg, headers, keys) }.also { meter(p, it.size) } } }.awaitAll()
-                }
-                for (bytes in results) {
-                    raf.write(bytes)
-                    offset += bytes.size
-                    done++
-                }
-                idx.writeText("$done $offset")
-                counter.set(offset)
-                totalRef.set(offset * segments.size / done)
-            }
-        }
-        idx.delete()
-        counter.set(offset)
-        totalRef.set(offset)
+        DiskHlsDownloader(hls, transport, transfers) { limiter.consume(it) }.fetch(url, headers, part, isAudio, p)
     }
-
-    private suspend fun meter(p: TaskProgress, n: Int) {
-        p.meter.add(n)
-        limiter.consume(n)
-    }
-
-    private suspend fun fetchSegment(seg: HlsPlaylist.Segment, headers: Map<String, String>, keys: MutableMap<String, ByteArray>): ByteArray =
-        withContext(netDispatcher) {
-            var attempt = 0
-            while (true) {
-                try {
-                    val raw = http.newCall(request(seg.url, headers, seg.byteRange?.let { "bytes=${it.first}-${it.last}" })).execute().use { r ->
-                        if (!r.isSuccessful) throw HttpStatusException(r.code)
-                        r.body.bytes()
-                    }
-                    val key = seg.key ?: return@withContext raw
-                    val keyUrl = key.url
-                    if (key.method != "AES-128" || keyUrl == null) throw IOException("This video is DRM-protected and can't be downloaded")
-                    val keyBytes = keys.getOrPut(keyUrl) {
-                        http.newCall(request(keyUrl, headers, null)).execute().use { r ->
-                            if (!r.isSuccessful) throw HttpStatusException(r.code)
-                            r.body.bytes()
-                        }
-                    }
-                    val iv = key.iv ?: ByteArray(16).also { b -> var n = seg.sequence; for (i in 15 downTo 8) { b[i] = (n and 0xff).toByte(); n = n shr 8 } }
-                    val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
-                    cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(keyBytes, "AES"), javax.crypto.spec.IvParameterSpec(iv))
-                    return@withContext cipher.doFinal(raw)
-                } catch (ex: IOException) {
-                    val fatal = ex is HttpStatusException && ex.code in 400..499 && ex.code != 408 && ex.code != 429
-                    if (fatal || ++attempt >= 4) throw ex
-                    delay(800L * attempt)
-                }
-            }
-            @Suppress("UNREACHABLE_CODE") ByteArray(0)
-        }
 
     /** Keeps total throughput of all downloads under the configured limit (0 = unlimited). Shared by every connection. */
     private class RateLimiter(private val limit: suspend () -> Long) {
@@ -1117,10 +866,7 @@ internal class DownloadEngine(
 
     companion object {
         private const val TAG = "DownloadEngine"
-        /** Segments per HLS stream fetched together (held in memory until written in order). */
-        private const val HLS_PARALLEL = 6
         /** Network transfers in flight across all downloads. */
         private const val TRANSFERS = 12
-        private const val UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36"
     }
 }

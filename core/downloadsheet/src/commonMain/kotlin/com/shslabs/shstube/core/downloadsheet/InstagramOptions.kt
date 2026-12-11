@@ -34,6 +34,7 @@ fun InstagramPost.sheetTarget(pageUrl: String, fetcher: InstagramFetcher): Sheet
                     url = variant.url, audioUrl = variant.audioUrl, protocol = variant.protocol,
                     sizeBytes = variant.sizeBytes, bitrate = variant.bitrate / 1000, height = shortSide,
                     thumbnail = item.thumbnail, itemId = key, itemTitle = name, durationSec = duration,
+                    label = if (item.isVideo && shortSide > 0) "${shortSide}p" else if (!item.isVideo) "Original" else null,
                     headers = fetcher.mediaHeaders(listOfNotNull(variant.url, variant.audioUrl), pageUrl),
                 ))
             }

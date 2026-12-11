@@ -23,8 +23,13 @@ class TorrentPolicyTest {
 
     @Test
     fun throughputBudgetsAllowManyPeersAndQueuedBlocks() {
-        assertEquals(1_000, TorrentPolicy.SESSION_CONNECTIONS)
-        assertEquals(250, TorrentPolicy.TORRENT_CONNECTIONS)
+        assertEquals(768, TorrentPolicy.SESSION_CONNECTIONS)
+        assertEquals(256, TorrentPolicy.TORRENT_CONNECTIONS)
+        assertTrue(TorrentPolicy.LOW_MEMORY_CONNECTIONS < TorrentPolicy.SESSION_CONNECTIONS)
+        assertTrue(TorrentPolicy.LOW_MEMORY_TORRENT_CONNECTIONS < TorrentPolicy.TORRENT_CONNECTIONS)
+        assertTrue(TorrentPolicy.LOW_MEMORY_CONNECTIONS <= 96)
+        assertTrue(TorrentPolicy.LOW_MEMORY_TORRENT_CONNECTIONS <= TorrentPolicy.LOW_MEMORY_CONNECTIONS)
+        assertTrue(TorrentPolicy.LOW_MEMORY_ACTIVE in 1..4)
         assertEquals(32 * 1024 * 1024, TorrentPolicy.DISK_QUEUE_BYTES)
         assertTrue(TorrentPolicy.CHECKPOINT_MILLIS >= 120_000L)
     }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.border
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,7 +59,6 @@ import com.shslabs.shstube.core.ui.rememberToaster
 import com.shslabs.shstube.core.ui.show
 import com.shslabs.shstube.core.ui.CornerLabel
 import com.shslabs.shstube.core.ui.ErrorBox
-import com.shslabs.shstube.core.ui.LoadingBox
 import com.shslabs.shstube.core.ui.Thumbnail
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -525,7 +523,20 @@ private fun PostItemFormats(
             ) {
                 RadioButton(selected = option.id == chosen?.id, onClick = null)
                 Column(Modifier.weight(1f).padding(start = spacing.sm)) {
-                    Text(option.title, style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(option.title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        val quality = option.label ?: option.height.takeIf { it > 0 && option.kind == FormatKind.VIDEO }?.let { "${it}p" }
+                        quality?.let {
+                            Text(
+                                it, style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(start = spacing.sm)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = spacing.sm, vertical = spacing.xs),
+                            )
+                        }
+                    }
                     Text(option.info, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (option.totalSize > 0) Text(Format.bytes(option.totalSize), style = MaterialTheme.typography.labelMedium,

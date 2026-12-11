@@ -25,7 +25,9 @@ internal object YtDlpFormats {
             val info = (root["entries"] as? JsonArray)?.filterIsInstance<JsonObject>()?.firstOrNull() ?: root
             return toPage(info)
         }
-        val entries = (root["entries"] as? JsonArray)?.filterIsInstance<JsonObject>() ?: listOf(root)
+        val children = root["entries"] as? JsonArray
+        if (children?.any { it !is JsonObject } == true) return null
+        val entries = children?.filterIsInstance<JsonObject>() ?: listOf(root)
         val rootHeaders = (root["http_headers"] as? JsonObject)?.mapValues { (it.value as? JsonPrimitive)?.contentOrNull.orEmpty() }.orEmpty()
         val pages = entries.mapIndexedNotNull { index, entry ->
             (instagramPhoto(entry) ?: toPage(entry, allVideoQualities = true))?.let { page ->
@@ -38,7 +40,8 @@ internal object YtDlpFormats {
                 })
             }
         }
-        if (pages.isEmpty()) return null
+        // A missing carousel child is not a complete post: let the caller show the extraction failure.
+        if (pages.isEmpty() || pages.size != entries.size) return null
         val first = pages.first()
         return first.copy(title = root.str("title") ?: first.title, thumbnail = root.str("thumbnail") ?: first.thumbnail,
             durationSec = pages.singleOrNull()?.durationSec, options = pages.flatMap { it.options }, headers = emptyMap())
@@ -200,7 +203,7 @@ internal object YtDlpFormats {
                 ext = if (webm) "webm" else "mp4", mimeType = if (webm) "video/webm" else "video/mp4", url = v.url, audioUrl = a?.url,
                 sizeBytes = v.size, audioSizeBytes = a?.size ?: -1, height = res, protocol = v.proto!!,
                 bitrate = if (allVideoQualities) v.tbr.toInt() else 0,
-                label = if (res >= 1080) "HD" else null,
+                label = if (allVideoQualities && res > 0) "${res}p" else if (res >= 1080) "HD" else null,
                 headers = if (allVideoQualities) a?.headers.orEmpty() + v.headers else emptyMap(),
             )
         }

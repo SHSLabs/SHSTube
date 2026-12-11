@@ -140,14 +140,15 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
      */
     override suspend fun extract(url: String, headers: Map<String, String>): ExtractedPage? = withContext(Dispatchers.IO) {
         if (!awaitReady()) return@withContext null
-        // Only while it has never been updated and hasn't just tried (GitHub may be unreachable).
-        if (prefs.getString("etag", null) == null && System.currentTimeMillis() - prefs.getLong(KEY_CHECKED, 0) > RETRY_UPDATE_AFTER_MS) {
-            withTimeoutOrNull(FIRST_UPDATE_WAIT_MS) { update() }
-        }
+        // Updating is independent of this extraction; never add a release download to every first fetch.
+        val proactiveUpdate = if (prefs.getString("etag", null) == null && System.currentTimeMillis() - prefs.getLong(KEY_CHECKED, 0) > RETRY_UPDATE_AFTER_MS) {
+            scope.async { update() }
+        } else null
         extractOnce(url, headers) ?: run {
-            if (System.currentTimeMillis() - prefs.getLong(KEY_CHECKED, 0) < RETRY_UPDATE_AFTER_MS) return@run null
+            val updating = proactiveUpdate ?: updateLock.withLock { inFlight?.takeIf { it.isActive } }
+            if (updating == null && System.currentTimeMillis() - prefs.getLong(KEY_CHECKED, 0) < RETRY_UPDATE_AFTER_MS) return@run null
             Log.i(TAG, "Retrying with the latest yt-dlp")
-            withTimeoutOrNull(FIRST_UPDATE_WAIT_MS) { update() }
+            withTimeoutOrNull(FIRST_UPDATE_WAIT_MS) { if (updating != null) updating.await() else update() }
             extractOnce(url, headers)
         }
     }
@@ -157,8 +158,9 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
             addOption("--dump-single-json")
             addOption("--no-playlist")
             addOption("--no-warnings")
-            addOption("--no-check-certificates")
-            addOption("--socket-timeout", "20")
+            addOption("--socket-timeout", "12")
+            addOption("--retries", "2")
+            addOption("--extractor-retries", "1")
             headers["User-Agent"]?.let { addOption("--user-agent", it) }
             headers["Referer"]?.let { addOption("--referer", it) }
             headers["Cookie"]?.let { addOption("--add-header", "Cookie:$it") }

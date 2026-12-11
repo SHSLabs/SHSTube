@@ -176,6 +176,9 @@ internal class ClipDownload(
 
         /** Decides what [s] means for the clip; samples to write go to [preroll] once [started]. */
         private fun accept(s: Sample) {
+            if (preroll.sumOf { it.data.size.toLong() } + s.data.size > MAX_QUEUED_BYTES) {
+                throw IOException("Clip keyframe interval exceeds the memory budget")
+            }
             if (isVideo) {
                 // Stop at the first keyframe past the end: the frames before it may still be needed to decode the
                 // last frames shown (the edit list hides everything after the end).
@@ -212,7 +215,8 @@ internal class ClipDownload(
             override fun format(format: Format) { fmt = format }
 
             private fun ensure(extra: Int) {
-                if (len + extra > buf.size) buf = buf.copyOf(maxOf(buf.size * 2, len + extra))
+                if (extra < 0 || extra > MAX_SAMPLE_BYTES - len) throw IOException("Clip sample exceeds the memory budget")
+                if (len + extra > buf.size) buf = buf.copyOf(minOf(MAX_SAMPLE_BYTES, maxOf(buf.size * 2, len + extra)))
             }
 
             override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int {
@@ -233,6 +237,10 @@ internal class ClipDownload(
                 if (!keep) return
                 if (cryptoData != null) throw UnsupportedCodecException("This video is encrypted and can't be saved")
                 val start = len - offset - size
+                if (size < 0 || offset < 0 || start < 0) throw IOException("Invalid clip sample")
+                if (queue.sumOf { it.data.size.toLong() } + preroll.sumOf { it.data.size.toLong() } + size > MAX_QUEUED_BYTES) {
+                    throw IOException("Clip samples exceed the memory budget")
+                }
                 queue.addLast(Sample(timeUs, flags and C.BUFFER_FLAG_KEY_FRAME != 0, buf.copyOfRange(start, start + size)))
                 System.arraycopy(buf, start + size, buf, start, offset)
                 len -= size
@@ -277,10 +285,27 @@ internal class ClipDownload(
             http.newCall(request(url, "bytes=$at-$end")).execute().use { r ->
                 if (r.code == 416) return false
                 if (!r.isSuccessful) throw HttpStatusException(r.code)
-                if (r.code != 206 && at > 0) throw IOException("This server can't send part of the video")
-                r.header("Content-Range")?.substringAfter('/')?.toLongOrNull()?.let { length = it }
-                val bytes = r.body.bytes()
-                if (r.code != 206) length = bytes.size.toLong()
+                val expected = if (r.code == 206) {
+                    val range = ResponseRange.parse(r.header("Content-Range")) ?: throw IOException("Invalid clip byte range")
+                    if (range.first != at || range.last > end) throw IOException("Unexpected clip byte range")
+                    length = range.total
+                    (range.last - range.first + 1).toInt()
+                } else {
+                    // A complete small file at zero needs no seeks or unbounded body buffering.
+                    val size = r.body.contentLength()
+                    if (r.code != 200 || at != 0L || size !in 1L..CHUNK) throw IOException("This server can't send part of the video")
+                    length = size
+                    size.toInt()
+                }
+                // Never let a server ignoring/corrupting ranges allocate an entire movie on the heap.
+                val bytes = ByteArray(expected)
+                val input = r.body.byteStream()
+                var done = 0
+                while (done < expected) {
+                    val n = input.read(bytes, done, expected - done)
+                    if (n < 0) throw EOFException("Truncated clip byte range")
+                    done += n
+                }
                 buf = bytes
                 bufStart = at
                 counter.addAndGet(bytes.size.toLong())
@@ -294,6 +319,8 @@ internal class ClipDownload(
 
     private companion object {
         const val CHUNK = 2L shl 20
+        const val MAX_SAMPLE_BYTES = 16 * 1024 * 1024
+        const val MAX_QUEUED_BYTES = 24L * 1024 * 1024
         /** Audio frames that start up to this long before the clip are kept (one frame overlaps the start). */
         const val AUDIO_LEAD_US = 50_000L
         /** A keyframe after the end never came: stop anyway (very long GOP). */

@@ -19,6 +19,8 @@ interface UniversalExtractor {
     /** False while the engine is still unpacking on first launch, or on platforms without it. */
     val isReady: Boolean
     suspend fun extract(url: String, headers: Map<String, String> = emptyMap()): ExtractedPage?
+    /** Expired-link recovery must bypass cached signed URLs. */
+    suspend fun extractFresh(url: String, headers: Map<String, String> = emptyMap()): ExtractedPage? = extract(url, headers)
     /** Pulls the latest site support (like SnapTube's server-side rules). Returns the new version, if any. */
     suspend fun update(): String?
 }

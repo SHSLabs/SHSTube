@@ -254,13 +254,22 @@ class FacebookReader(private val client: OkHttpClient) : UniversalExtractor {
 class ChainExtractor(private val extractors: List<UniversalExtractor>) : UniversalExtractor {
     override val isReady: Boolean get() = extractors.any { it.isReady }
 
-    override suspend fun extract(url: String, headers: Map<String, String>): ExtractedPage? {
-        for (e in extractors) {
-            val page = runCatching { e.extract(url, headers) }.getOrNull()
-            if (page != null && page.options.isNotEmpty()) return page
-        }
-        return null
-    }
+    private data class Key(val url: String, val headers: Map<String, String>)
+    private val cache = com.shslabs.shstube.core.common.RequestCache<Key, ExtractedPage?>(24)
 
-    override suspend fun update(): String? = extractors.firstNotNullOfOrNull { it.update() }
+    override suspend fun extract(url: String, headers: Map<String, String>): ExtractedPage? = cached(url, headers, false)
+    override suspend fun extractFresh(url: String, headers: Map<String, String>): ExtractedPage? = cached(url, headers, true)
+
+    private suspend fun cached(url: String, headers: Map<String, String>, fresh: Boolean): ExtractedPage? =
+        cache.get(Key(url, headers.toMap()), fresh, { if (it == null) 5_000 else 120_000 }) {
+            for (extractor in extractors) {
+                val page = try {
+                    if (fresh) extractor.extractFresh(url, headers) else extractor.extract(url, headers)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+                if (page != null && page.options.isNotEmpty()) return@get page
+            }
+            null
+        }
+
+    override suspend fun update(): String? = extractors.firstNotNullOfOrNull { it.update() }.also { cache.clear() }
 }
