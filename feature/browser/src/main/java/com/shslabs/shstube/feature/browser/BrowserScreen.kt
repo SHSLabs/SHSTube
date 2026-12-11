@@ -1,7 +1,5 @@
 package com.shslabs.shstube.feature.browser
 
-import com.shslabs.shstube.core.designsystem.QtIconButton
-import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -15,8 +13,8 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -25,34 +23,31 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.layout.Spacer
-import com.shslabs.shstube.core.common.Format
-import com.shslabs.shstube.core.designsystem.PillButton
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.clickable
-import androidx.compose.material3.IconButton
-import com.shslabs.shstube.core.designsystem.spacing
-import com.shslabs.shstube.core.designsystem.MotionTokens
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,8 +56,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,32 +66,43 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shslabs.shstube.core.common.Format
 import com.shslabs.shstube.core.common.Urls
+import com.shslabs.shstube.core.designsystem.MonoTextStyle
+import com.shslabs.shstube.core.designsystem.MotionTokens
+import com.shslabs.shstube.core.designsystem.PillButton
 import com.shslabs.shstube.core.designsystem.QtDepth
-import com.shslabs.shstube.core.playerui.findActivity
+import com.shslabs.shstube.core.designsystem.icon.QtIcons
+import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.playerui.PipState
+import com.shslabs.shstube.core.playerui.findActivity
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
-import java.io.ByteArrayInputStream
 
 private val YT_WATCH = Regex("""youtube\.com/(watch\?|shorts/)|youtu\.be/""")
 
@@ -274,6 +280,9 @@ internal fun BrowserPage(
     onSaveNavigation: (Bundle) -> Unit,
     onPageState: (BrowserUi) -> Unit,
     onNewTab: (String) -> Unit,
+    tabCount: Int,
+    onShowTabs: () -> Unit,
+    onCloseAllTabs: () -> Unit,
 ) {
     val vm = koinViewModel<BrowserViewModel>(key = stateKey, viewModelStoreOwner = viewModelOwner)
     val fetcher = remember { PageFetcher() }
@@ -307,7 +316,14 @@ internal fun BrowserPage(
     var address by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
     // Tapping the address edits it at once: keyboard up, the old address selected so typing replaces it.
     val addressFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(editing) { if (editing) runCatching { addressFocus.requestFocus() } }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(editing, active) {
+        if (active) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (editing) runCatching { addressFocus.requestFocus() }
+            else focusManager.clearFocus()
+        }
+    }
     var menu by remember { mutableStateOf(false) }
     var savingSiteAllowance by remember { mutableStateOf(false) }
     var customView by remember { mutableStateOf<View?>(null) }
@@ -325,11 +341,19 @@ internal fun BrowserPage(
         }
         if (active) webView?.onResume()
         else {
+            editing = false
+            menu = false
             signInWindows.close()
             webView?.webChromeClient?.onHideCustomView()
             webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
             webView?.onPause()
         }
+    }
+
+    fun openBlankTab() {
+        editing = false
+        focusManager.clearFocus()
+        onNewTab("about:blank")
     }
 
     fun updateNavigation(view: WebView) {
@@ -369,42 +393,68 @@ internal fun BrowserPage(
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.xs), verticalAlignment = Alignment.CenterVertically) {
-                QtIconButton(QtIcons.Close, "Close", onClose)
                 if (editing) {
                     TextField(
-                        address, { address = it }, Modifier.weight(1f).focusRequester(addressFocus), singleLine = true,
+                        address, { address = it }, Modifier.weight(1f)
+                            .border(QtDepth.Border, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+                            .focusRequester(addressFocus).semantics { contentDescription = "Search or enter web address" }, singleLine = true,
+                        placeholder = { Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        textStyle = MonoTextStyle,
                         shape = MaterialTheme.shapes.medium,
                         colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = {
                             val t = address.text.trim()
-                            webView?.loadUrl(if (Urls.looksLikeUrl(t)) Urls.normalize(t) else Urls.googleSearch(t))
+                            if (t.isNotEmpty()) webView?.loadUrl(if (Urls.looksLikeUrl(t)) Urls.normalize(t) else Urls.googleSearch(t))
                             editing = false
                         }),
                     )
                 } else {
                     Row(
-                        Modifier.weight(1f).padding(vertical = MaterialTheme.spacing.sm).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .clickable { address = androidx.compose.ui.text.input.TextFieldValue(ui.url, androidx.compose.ui.text.TextRange(0, ui.url.length)); editing = true }
+                        Modifier.weight(1f).padding(vertical = MaterialTheme.spacing.sm).clip(MaterialTheme.shapes.medium)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(QtDepth.Border, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+                            .clickable(onClickLabel = "Search or edit address") {
+                                val currentAddress = ui.url.takeUnless { it == "about:blank" }.orEmpty()
+                                address = androidx.compose.ui.text.input.TextFieldValue(currentAddress, androidx.compose.ui.text.TextRange(0, currentAddress.length))
+                                editing = true
+                            }
                             .heightIn(min = MaterialTheme.spacing.xxxxxl).padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(if (ui.url.startsWith("https")) QtIcons.Lock else QtIcons.Public, null, Modifier.size(MaterialTheme.spacing.xl),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Column(Modifier.padding(start = MaterialTheme.spacing.sm)) {
-                            Text(ui.title.ifBlank { if (ui.url == "about:blank") "New tab" else Urls.host(ui.url).orEmpty() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelLarge)
-                            Text(Urls.host(ui.url).orEmpty(), maxLines = 1, style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        Icon(when { ui.url == "about:blank" -> QtIcons.Search; ui.url.startsWith("https") -> QtIcons.Lock; else -> QtIcons.Public },
+                            null, Modifier.size(MaterialTheme.spacing.xl), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (ui.url == "about:blank") "Search or enter address" else ui.url.removePrefix("https://").removePrefix("http://").trimEnd('/'),
+                            Modifier.weight(1f).padding(start = MaterialTheme.spacing.sm), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MonoTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-                QtIconButton(QtIcons.Refresh, "Reload", { webView?.reload() })
+                IconButton(onClick = ::openBlankTab) { Icon(QtIcons.Add, "Open new tab") }
+                IconButton(onClick = { editing = false; focusManager.clearFocus(); onShowTabs() },
+                    modifier = Modifier.semantics { contentDescription = "Switch tabs, $tabCount open tabs" }) {
+                    BadgedBox(badge = {
+                        Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                            Text(tabCount.toString(), style = MonoTextStyle, modifier = Modifier.clearAndSetSemantics { })
+                        }
+                    }) { Icon(QtIcons.ContentCopy, null) }
+                }
                 Box {
-                    QtIconButton(QtIcons.MoreVert, "More", { menu = true })
+                    IconButton(onClick = { menu = true }) { Icon(QtIcons.MoreVert, "Browser menu") }
                     DropdownMenu(menu, { menu = false }, tonalElevation = QtDepth.Elevation, shadowElevation = QtDepth.Elevation) {
                         DropdownMenuItem(text = { Text("New tab") }, leadingIcon = { Icon(QtIcons.Add, null) },
-                            onClick = { menu = false; onNewTab("about:blank") })
+                            onClick = { menu = false; openBlankTab() })
+                        DropdownMenuItem(text = { Text("Close tab") }, leadingIcon = { Icon(QtIcons.Close, null) },
+                            onClick = { menu = false; onClose() })
+                        DropdownMenuItem(text = { Text("Close all tabs") }, leadingIcon = { Icon(QtIcons.Delete, null) },
+                            onClick = { menu = false; onCloseAllTabs() })
+                        DropdownMenuItem(text = { Text("Reload") }, leadingIcon = { Icon(QtIcons.Refresh, null) },
+                            onClick = { menu = false; webView?.reload() })
+                        DropdownMenuItem(text = { Text("Open in browser") }, leadingIcon = { Icon(QtIcons.Language, null) }, onClick = {
+                            menu = false
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ui.url))) }
+                        })
                         DropdownMenuItem(
                             text = {
                                 Column {
@@ -480,9 +530,6 @@ internal fun BrowserPage(
                         })
                     }
                 }
-                QtIconButton(QtIcons.Language, "Open in browser", {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ui.url))) }
-                })
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { webView?.goBack() }, enabled = ui.canGoBack) { Icon(QtIcons.ArrowBack, "Go back") }

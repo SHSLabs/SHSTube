@@ -32,6 +32,8 @@ data class BrowserTabsState(
         return copy(tabs = remaining, selectedId = next)
     }
 
+    fun closeAll(): BrowserTabsState = copy(tabs = emptyList(), selectedId = null)
+
     fun update(id: String, page: BrowserUi): BrowserTabsState = copy(tabs = tabs.map { tab ->
         if (tab.id != id) tab else tab.copy(
             url = page.url.ifBlank { tab.url },

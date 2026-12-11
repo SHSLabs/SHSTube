@@ -17,6 +17,9 @@ class InstagramReaderTest {
         assertTrue(InstagramReader.isSupportedUrl("HTTP://M.INSTAGRAM.COM/p/Abc_12345"))
         assertEquals(InstagramReader.apiUrl("DfAWxdIFmVB"), InstagramReader.requestApiUrl(post))
         assertEquals(InstagramReader.embedUrl("DfAWxdIFmVB"), InstagramReader.requestEmbedUrl(post))
+        assertTrue(InstagramReader.isVideoPermalink(post))
+        assertTrue(InstagramReader.isVideoPermalink("https://instagram.com/tv/Abc_12345/"))
+        assertFalse(InstagramReader.isVideoPermalink("https://instagram.com/reel/p/Abc_12345/"))
         listOf(
             "https://instagram.com.evil.test/p/Abc_12345/",
             "https://evilinstagram.com/p/Abc_12345/",
@@ -113,6 +116,7 @@ class InstagramReaderTest {
             """src="https://cdn/s.jpg?a=1&amp;b=2" srcset="https://cdn/640.jpg?x=1&amp;y=2 640w,https://cdn/1080.jpg?x=1&amp;y=2 1080w,https://cdn/750.jpg 750w">"""
         val post = InstagramReader.parseEmbed(html)!!
         assertEquals("https://cdn/1080.jpg?x=1&y=2", post.items.single().url)
+        assertEquals(1, post.items.single().variants.size)
         assertEquals("Photo by natgeo", post.title)
     }
 
@@ -157,14 +161,14 @@ class InstagramReaderTest {
     }
 
     @Test
-    fun embedCarouselKeepsChildIdentityAndAllRankedImages() {
+    fun embedCarouselKeepsChildIdentityAndOnlyTheLargestImage() {
         val first = JSONObject().put("id", "photo-child").put("is_video", false).put("display_resources", res(640, 1080, 750))
         val second = JSONObject().put("id", "video-child").put("is_video", true).put("video_url", "https://cdn/clip.mp4")
         val media = JSONObject().put("id", "parent").put("edge_sidecar_to_children", JSONObject().put("edges", JSONArray()
             .put(JSONObject().put("node", first)).put(JSONObject().put("node", second))))
         val items = InstagramReader.parseEmbed(page(media))!!.items
         assertEquals(listOf("photo-child", "video-child"), items.map { it.id })
-        assertEquals(listOf("https://cdn/1080.jpg", "https://cdn/750.jpg", "https://cdn/640.jpg"), items.first().variants.map { it.url })
+        assertEquals(listOf("https://cdn/1080.jpg"), items.first().variants.map { it.url })
         assertEquals(2, items.size)
     }
 
@@ -174,6 +178,36 @@ class InstagramReaderTest {
             <SegmentTemplate media="clip-${'$'}Number${'$'}.m4s"/><Representation><BaseURL>https://cdn/clip.mp4</BaseURL></Representation>
             </AdaptationSet></Period></MPD>""")
         assertNull(InstagramReader.parseEmbed(page(media) + """<img class="EmbeddedMediaImage" src="https://cdn/poster.jpg">"""))
+    }
+
+    @Test
+    fun readsCurrentGraphqlApiAndEmbeddedScriptContainers() {
+        val media = JSONObject().put("__typename", "XDTGraphVideo").put("is_video", true)
+            .put("video_url", "https://cdn/reel.mp4")
+        val payload = JSONObject().put("data", JSONObject().put("xdt_shortcode_media", media))
+        assertTrue(InstagramReader.parseApi(payload.toString())!!.items.single().isVideo)
+        assertEquals("https://cdn/reel.mp4", InstagramReader.parseEmbed(
+            """<script type="application/json">$payload</script>""",
+        )!!.items.single().url)
+        val context = JSONObject().put("gql_data", JSONObject().put("xdt_shortcode_media", media)).toString()
+        assertTrue(InstagramReader.parseEmbed("""<script>{"contextJSON":${JSONObject.quote(context)}}</script>""")!!.items.single().isVideo)
+        val webInfo = JSONObject().put("data", JSONObject().put("xdt_api__v1__media__shortcode__web_info",
+            JSONObject().put("items", JSONArray().put(media))))
+        assertTrue(InstagramReader.parseApi(webInfo.toString())!!.items.single().isVideo)
+        assertTrue(InstagramReader.parseEmbed("""<script type="application/json">$webInfo</script>""")!!.items.single().isVideo)
+    }
+
+    @Test
+    fun incompleteMixedCarouselDoesNotSilentlyBecomeAPhotoOnlyPost() {
+        val photo = JSONObject().put("display_resources", res(640, 1080))
+        val unavailableVideo = JSONObject().put("is_video", true).put("display_url", "https://cdn/poster.jpg")
+        val media = JSONObject().put("edge_sidecar_to_children", JSONObject().put("edges", JSONArray()
+            .put(JSONObject().put("node", photo)).put(JSONObject().put("node", unavailableVideo))))
+        assertNull(InstagramReader.parseEmbed(page(media) + """<img class="EmbeddedMediaImage" src="https://cdn/poster.jpg">"""))
+        val unavailableCarousel = JSONObject().put("__typename", "XDTGraphSidecar").put("display_url", "https://cdn/poster.jpg")
+        assertNull(InstagramReader.parseEmbed(page(unavailableCarousel)))
+        val unavailableReel = JSONObject().put("__typename", "XDTGraphVideo").put("display_url", "https://cdn/poster.jpg")
+        assertNull(InstagramReader.parseEmbed(page(unavailableReel)))
     }
 
     @Test
@@ -263,11 +297,34 @@ class InstagramApiTest {
             .put("carousel_media", JSONArray().put(photo).put(clip))))!!
         assertEquals(listOf("photo-id", "clip-id"), post.items.map { it.id })
         assertEquals(listOf(false, true), post.items.map { it.isVideo })
-        assertEquals(listOf(2, 2), post.items.map { it.variants.size })
+        assertEquals(listOf(1, 2), post.items.map { it.variants.size })
         assertEquals("https://cdn/large.jpg", post.items.first().url)
         assertEquals(1080 to 1350, post.items.first().width to post.items.first().height)
         assertEquals(7.25, post.items[1].durationSec!!, 0.0)
         assertNull(post.durationSec)
+    }
+
+    @Test
+    fun maximumPhotoUsesPixelAreaRatherThanVideoShortSideRanking() {
+        val candidates = JSONArray()
+            .put(JSONObject().put("url", "https://cdn/square.jpg").put("width", 1080).put("height", 1080))
+            .put(JSONObject().put("url", "https://cdn/full.jpg").put("width", 1000).put("height", 2000))
+        val item = InstagramReader.parseApi(api(JSONObject().put("media_type", 1)
+            .put("image_versions2", JSONObject().put("candidates", candidates))))!!.items.single()
+        assertEquals(listOf("https://cdn/full.jpg"), item.variants.map { it.url })
+    }
+
+    @Test
+    fun silentDirectAndManifestVideosRemainDownloadableWithoutAudio() {
+        val direct = InstagramReader.parseApi(api(video("silent").put("has_audio", false)))!!.items.single()
+        assertFalse(direct.variants.single().hasAudio)
+        val xml = """<MPD><Period><AdaptationSet mimeType="video/mp4" codecs="avc1.640028">
+            ${representation("silent-dash", 1_000_000, 720, 1280)}
+            </AdaptationSet></Period></MPD>"""
+        val item = InstagramReader.parseApi(api(JSONObject().put("media_type", 2).put("video_dash_manifest", xml)))!!.items.single()
+        assertEquals("https://cdn/silent-dash.mp4", item.url)
+        assertFalse(item.variants.single().hasAudio)
+        assertTrue(item.audioVariants.isEmpty())
     }
 
     @Test

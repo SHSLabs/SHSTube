@@ -37,7 +37,7 @@ class LinkResolver(
     private suspend fun loadWebPage(url: String): SheetUi {
         val started = System.currentTimeMillis()
         fun timing(stage: String) = com.shslabs.shstube.core.common.QtLog.i("SheetTiming", "$stage at ${System.currentTimeMillis() - started} ms")
-        // Do not run generic page discovery, probing and Python after a known Instagram reader miss.
+        // Instagram's post reader keeps photos/carousel identity; use the site engine on API/schema misses.
         if (com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(url)) {
             val post = instagram.read(url)
             timing("instagram (${post?.items?.size ?: 0} items)")
@@ -49,6 +49,13 @@ class LinkResolver(
                     durationSec = target.durationSec?.toLong() ?: -1,
                 )
             }
+            val fallback = instagram.readVideoFallback(url)
+            timing("instagram engine (${fallback?.options?.size ?: 0} options)")
+            if (fallback != null) return SheetUi(
+                loading = false, title = fallback.title, thumbnail = fallback.thumbnail, pageUrl = url,
+                options = fallback.options, headers = fallback.headers, items = fallback.options.any { it.itemId != null },
+                durationSec = fallback.durationSec?.toLong() ?: -1,
+            )
             return SheetUi(loading = false, pageUrl = url,
                 error = "Couldn't read this Instagram media. Open it in the SHS Tube browser and sign in if needed.")
         }

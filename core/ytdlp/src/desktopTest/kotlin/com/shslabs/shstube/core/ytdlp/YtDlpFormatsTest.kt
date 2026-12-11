@@ -86,6 +86,88 @@ class YtDlpFormatsTest {
     }
 
     @Test
+    fun instagramKeepsSameHeightEncodingsAndEveryCarouselVideo() {
+        val entry = """{"title":"Reel","formats":[
+            ${fmt("a", "none", "mp4a.40.2", "m4a", null, 128.0, 128.0)},
+            ${fmt("low-bitrate", "avc1.64001F", "none", "mp4", 1280, 600.0)},
+            ${fmt("high-bitrate", "avc1.64001F", "none", "mp4", 1280, 1200.0)},
+            ${fmt("small", "avc1.64001F", "none", "mp4", 640, 300.0)}]}"""
+        val root = Json.parseToJsonElement("""{"title":"Carousel","entries":[$entry,$entry]}""").jsonObject
+        val options = YtDlpFormats.fromRoot(root, "https://www.instagram.com/reel/ABCDE/")!!.options
+        val videos = options.filter { it.mimeType.startsWith("video/") }
+        assertEquals(6, videos.size)
+        assertEquals(listOf(1200, 600, 300, 1200, 600, 300), videos.map { it.bitrate })
+        assertEquals(2, videos.map { it.itemId }.distinct().size)
+        assertEquals(2, options.count { it.mimeType.startsWith("audio/") })
+        assertEquals(options.size, options.map { it.id }.distinct().size)
+        // Other sites still use the first playlist entry and one choice per height.
+        assertEquals(2, YtDlpFormats.fromRoot(root, "https://example.com/video")!!.options.count { it.mimeType.startsWith("video/") })
+    }
+
+    @Test
+    fun instagramAcceptsOnlyFullResourceRangeDashNotNumberedFragments() {
+        fun format(url: String, fragments: String) = """{"url":"$url","ext":"mp4","protocol":"http_dash_segments",
+            "vcodec":"avc1.640028","acodec":"mp4a.40.2","height":1280,"fragments":$fragments}"""
+        val full = "https://cdn.example/full.mp4"
+        val root = Json.parseToJsonElement("""{"formats":[
+            ${format(full, """[{"url":"$full","range":{"start":0,"end":999}},{"url":"$full","range":{"start":1000,"end":1999}}]""")},
+            ${format("https://cdn.example/segmented.mp4", """[{"url":"https://cdn.example/segment-1.m4s"}]""")}
+        ]}""").jsonObject
+        val videos = YtDlpFormats.fromRoot(root, "https://instagram.com/reel/ABCDE/")!!.options.filter { it.mimeType.startsWith("video/") }
+        assertEquals(listOf(full), videos.map { it.url })
+        val audio = "https://cdn.example/audio.m4a"
+        val split = Json.parseToJsonElement("""{"formats":[
+            {"url":"$full","ext":"mp4","protocol":"http_dash_segments","vcodec":"avc1.640028","acodec":"none",
+                "height":1280,"fragments":[{"url":"$full","range":{"start":0,"end":999}}]},
+            {"url":"$audio","ext":"m4a","protocol":"http_dash_segments","vcodec":"none","acodec":"mp4a.40.2",
+                "abr":128,"fragments":[{"url":"$audio","range":{"start":0,"end":999}}]}
+        ]}""").jsonObject
+        val options = YtDlpFormats.fromRoot(split, "https://instagram.com/reel/ABCDE/")!!.options
+        assertEquals(audio, options.single { it.mimeType.startsWith("video/") }.audioUrl)
+        assertEquals(audio, options.single { it.mimeType.startsWith("audio/") }.url)
+    }
+
+    @Test
+    fun instagramKeepsOnlyMaximumPhotoAlongsideAllVideoFormatsAndTheirHeaders() {
+        val root = Json.parseToJsonElement("""{"entries":[
+            {"formats":[
+                {"url":"https://cdn.example/small.jpg","ext":"jpg","width":640,"height":640},
+                {"url":"https://cdn.example/full.jpg","ext":"jpg","width":1080,"height":1350}]},
+            {"formats":[{"url":"https://cdn.example/reel.mp4","protocol":"https","ext":"mp4",
+                "vcodec":"avc1.640028","acodec":"mp4a.40.2","height":1280,
+                "http_headers":{"X-Media":"required"}}]}
+        ]}""").jsonObject
+        val options = YtDlpFormats.fromRoot(root, "https://instagram.com/p/ABCDE/")!!.options
+        val photo = options.single { it.mimeType.startsWith("image/") }
+        assertEquals("https://cdn.example/full.jpg", photo.url)
+        val video = options.single { it.mimeType.startsWith("video/") }
+        assertEquals("required", video.headers["X-Media"])
+        assertEquals(2, options.map { it.itemId }.distinct().size)
+    }
+
+    @Test
+    fun instagramDoesNotOfferDrmMarkedHttpFormats() {
+        val root = Json.parseToJsonElement("""{"formats":[
+            {"url":"https://cdn.example/blocked.mp4","protocol":"https","ext":"mp4",
+                "vcodec":"avc1.640028","acodec":"mp4a.40.2","height":1920,"has_drm":true},
+            ${fmt("available", "avc1.640028", "mp4a.40.2", "mp4", 1280, 700.0)}
+        ]}""").jsonObject
+        val videos = YtDlpFormats.fromRoot(root, "https://instagram.com/reel/ABCDE/")!!.options
+            .filter { it.mimeType.startsWith("video/") }
+        assertEquals(listOf("https://cdn.example/available"), videos.map { it.url })
+    }
+
+    @Test
+    fun instagramSilentVideoIsNotDroppedOrOfferedAsAudio() {
+        val root = Json.parseToJsonElement("""{"formats":[
+            ${fmt("silent", "avc1.640028", "none", "mp4", 1280, 700.0)}
+        ]}""").jsonObject
+        val options = YtDlpFormats.fromRoot(root, "https://instagram.com/reel/ABCDE/")!!.options
+        assertEquals(1, options.size)
+        assertEquals("video/mp4", options.single().mimeType)
+    }
+
+    @Test
     fun cookiesBecomeAHeaderAndUnsizedFilesAreRanked() {
         assertEquals("tt_chain_token=abc; ttwid=1%7Cx", YtDlpFormats.cookieHeader("tt_chain_token=abc; Domain=.tiktok.com; Path=/; Secure; Expires=1790000000; ttwid=1%7Cx; HttpOnly"))
         val info = Json.parseToJsonElement(

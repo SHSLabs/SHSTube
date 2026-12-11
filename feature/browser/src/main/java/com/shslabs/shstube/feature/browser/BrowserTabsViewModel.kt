@@ -22,9 +22,10 @@ class BrowserTabsViewModel(private val savedState: SavedStateHandle) : ViewModel
     val initialTabId: String? get() = savedState["initialTab"]
 
     fun initialize(url: String) {
-        if (_state.value.tabs.isEmpty()) open(url)
-        else if (_state.value.selected == null) select(_state.value.tabs.first().id)
-        if (initialTabId == null) savedState["initialTab"] = _state.value.selectedId
+        if (_state.value.tabs.isEmpty() && savedState.get<Boolean>("initialized") != true) open(url)
+        else if (_state.value.tabs.isNotEmpty() && _state.value.selected == null) select(_state.value.tabs.first().id)
+        if (initialTabId == null && savedState.get<Boolean>("initialized") != true) savedState["initialTab"] = _state.value.selectedId
+        savedState["initialized"] = true
     }
 
     fun open(url: String = "about:blank"): String {
@@ -39,6 +40,16 @@ class BrowserTabsViewModel(private val savedState: SavedStateHandle) : ViewModel
         publish(_state.value.close(id))
         owners.remove(id)?.viewModelStore?.clear()
         savedState.remove<Bundle>("navigation-$id")
+    }
+
+    fun closeAll() {
+        val ids = _state.value.tabs.map { it.id }
+        publish(_state.value.closeAll())
+        owners.values.forEach { it.viewModelStore.clear() }
+        owners.clear()
+        ids.forEach { savedState.remove<Bundle>("navigation-$it") }
+        savedState.remove<String>("initialTab")
+        savedState["initialized"] = true
     }
 
     fun update(id: String, page: BrowserUi) {

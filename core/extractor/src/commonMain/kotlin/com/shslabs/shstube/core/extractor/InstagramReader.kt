@@ -18,6 +18,7 @@ data class InstagramVariant(
     val sizeBytes: Long = -1,
     val audioUrl: String? = null,
     val protocol: StreamProtocol = StreamProtocol.HTTP,
+    val hasAudio: Boolean = true,
 )
 
 /** One photo or video of an Instagram post (a carousel has several). */
@@ -53,6 +54,7 @@ object InstagramReader {
     private val SRCSET = Regex("""srcset="([^"]+)"""")
     private val SRC = Regex("""\ssrc="([^"]+)"""")
     private val ALT = Regex("""alt="([^"]*)"""")
+    private val JSON_SCRIPT = Regex("""<script\b[^>]*\btype=["']application/json["'][^>]*>(.*?)</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     private fun permalinkPath(url: String): String? = runCatching {
         val uri = URI(url)
@@ -70,6 +72,11 @@ object InstagramReader {
         ?.let { STORY.matchEntire(it)?.groupValues?.get(1) }
 
     fun isSupportedUrl(url: String): Boolean = shortcode(url) != null || storyId(url) != null
+
+    /** True only for a host-validated reel or IGTV path, not a username containing those words. */
+    fun isVideoPermalink(url: String): Boolean = permalinkPath(url)?.let {
+        POST.matchEntire(it) != null && it.trimEnd('/').substringBeforeLast('/').substringAfterLast('/') in setOf("reel", "reels", "tv")
+    } == true
 
     fun embedUrl(shortcode: String) = "https://www.instagram.com/p/$shortcode/embed/captioned/"
 
@@ -104,47 +111,76 @@ object InstagramReader {
                 reels.keys().forEach { key -> addAll(objects(reels.optJSONObject(key)?.optJSONArray("items"))) }
             }
         }
+        if (candidates.isEmpty() && expectedMediaId == null) {
+            return mediaNodes(root).firstNotNullOfOrNull { fromMedia(it) }
+        }
         val media = if (expectedMediaId == null) candidates.firstOrNull() else candidates.firstOrNull { candidate ->
             listOfNotNull(candidate.text("id"), candidate.text("pk")).any {
                 it == expectedMediaId || it.substringBefore('_') == expectedMediaId
             }
         }
         media ?: return null
-        fromMedia(media, api = true)
+        fromMedia(media)
     }.getOrNull()
 
     /** Null when the page holds no media (removed, private, or not an embed page). */
     fun parseEmbed(html: String): InstagramPost? {
-        CONTEXT.findAll(html).forEach { match ->
-            val media = runCatching {
-                JSONObject(unescape(match.groupValues[1])).optJSONObject("gql_data")?.optJSONObject("shortcode_media")
-            }.getOrNull()
-            if (media != null) {
-                fromMedia(media, api = false)?.let { return it }
-                // Do not turn an unsupported reel into a downloadable poster image.
-                if (isVideo(media)) return null
+        val payloads = CONTEXT.findAll(html).mapNotNull { match ->
+            runCatching { JSONObject(unescape(match.groupValues[1])) }.getOrNull()
+        } + JSON_SCRIPT.findAll(html).mapNotNull { match ->
+            runCatching { JSONObject(match.groupValues[1]) }.getOrNull()
+        }
+        var declaredMedia = false
+        payloads.forEach { payload ->
+            mediaNodes(payload).forEach { media ->
+                declaredMedia = true
+                fromMedia(media)?.let { return it }
             }
         }
+        // Never turn an unsupported reel or carousel into a downloadable poster image.
+        if (declaredMedia) return null
         // A single photo may only be supplied as the embed's image.
         val tag = IMG.find(html)?.value ?: return null
         val variants = ranked(
             SRCSET.find(tag)?.groupValues?.get(1)?.let(::fromSrcset).orEmpty() +
                 listOfNotNull(SRC.find(tag)?.groupValues?.get(1)?.let { httpUrl(html(it)) }?.let { InstagramVariant(it) }),
+            photo = true,
         )
         val best = variants.firstOrNull() ?: return null
         val owner = ALT.find(tag)?.groupValues?.get(1)?.let(::html)?.substringAfter("@", "")?.trim()?.takeIf { it.isNotBlank() }
-        val item = InstagramItem(false, best.url, best.url, best.width, best.height, variants)
+        val item = InstagramItem(false, best.url, best.url, best.width, best.height, listOf(best))
         return InstagramPost(owner?.let { "Photo by $it" } ?: "Instagram photo", owner, best.url, listOf(item))
     }
 
-    private fun fromMedia(media: JSONObject, api: Boolean): InstagramPost? {
+    /** Known post containers only: do not mistake suggested/feed videos for the requested post. */
+    private fun mediaNodes(value: Any?, depth: Int = 0): List<JSONObject> {
+        if (depth > 32) return emptyList()
+        return when (value) {
+            is JSONObject -> {
+                val nodes = listOf("shortcode_media", "xdt_shortcode_media").mapNotNull(value::optJSONObject) +
+                    objects(value.optJSONObject("xdt_api__v1__media__shortcode__web_info")?.optJSONArray("items"))
+                if (nodes.isNotEmpty()) nodes else value.keys().asSequence()
+                    .flatMap { mediaNodes(value.opt(it), depth + 1).asSequence() }.toList()
+            }
+            is JSONArray -> (0 until value.length()).flatMap { mediaNodes(value.opt(it), depth + 1) }
+            else -> emptyList()
+        }
+    }
+
+    private fun fromMedia(media: JSONObject): InstagramPost? {
         val owner = (media.optJSONObject("user") ?: media.optJSONObject("owner"))?.text("username")
         val caption = (media.optJSONObject("caption")?.text("text") ?: media.optJSONObject("edge_media_to_caption")
             ?.optJSONArray("edges")?.optJSONObject(0)?.optJSONObject("node")?.text("text"))
             ?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(80)
-        val children = if (api) objects(media.optJSONArray("carousel_media")) else
+        val children = objects(media.optJSONArray("carousel_media")).ifEmpty {
             objects(media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")).mapNotNull { it.optJSONObject("node") }
-        val items = (children.ifEmpty { listOf(media) }).mapNotNull(::item)
+        }
+        if (children.isEmpty() && (media.optInt("media_type") == 8 ||
+                media.text("__typename") in setOf("GraphSidecar", "XDTGraphSidecar"))) return null
+        val nodes = children.ifEmpty { listOf(media) }
+        val items = nodes.mapNotNull(::item)
+        // A partial carousel must not silently hide a video child and present a photo-only result.
+        if (items.size != nodes.size) return null
         if (items.isEmpty()) return null
         val kind = when { items.size > 1 -> "Post"; items[0].isVideo -> "Video"; else -> "Photo" }
         val asset = media.optJSONObject("music_metadata")?.optJSONObject("music_info")?.optJSONObject("music_asset_info")
@@ -165,6 +201,7 @@ object InstagramReader {
             objects(node.optJSONObject("image_versions2")?.optJSONArray("candidates")).mapNotNull { variant(it, "url") } +
                 objects(node.optJSONArray("display_resources")).mapNotNull { variant(it, "src", "config_width", "config_height") } +
                 listOfNotNull(node.text("display_url")?.let(::httpUrl)?.let { InstagramVariant(it, width, height) }),
+            photo = true,
         )
         val manifests = listOf("video_dash_manifest", "video_dashmpd").mapNotNull { node.text(it)?.let(::manifest) }
         val manifestVideos = ranked(manifests.flatMap { it.videos })
@@ -190,10 +227,14 @@ object InstagramReader {
                     bitrate = maxOf(version.bitrate, it.bitrate),
                     sizeBytes = version.sizeBytes.takeIf { size -> size > 0 } ?: it.sizeBytes,
                     audioUrl = it.audioUrl,
+                    hasAudio = it.hasAudio,
                 )
             }
         } + manifestVideos)
-        val variants = if (isVideo(node)) videos else images
+        val hasAudio = !node.has("has_audio") || node.optBoolean("has_audio", true)
+        val variants = if (isVideo(node)) videos.map {
+            it.copy(hasAudio = it.hasAudio && (hasAudio || it.audioUrl != null))
+        } else images.take(1)
         val best = variants.firstOrNull() ?: return null
         return InstagramItem(
             isVideo(node), best.url, images.firstOrNull()?.url, best.width, best.height, variants,
@@ -203,7 +244,7 @@ object InstagramReader {
     }
 
     private fun isVideo(node: JSONObject): Boolean = node.optBoolean("is_video") || node.optInt("media_type") == 2 ||
-        node.text("__typename") == "GraphVideo" || node.text("video_url") != null ||
+        node.text("__typename") in setOf("GraphVideo", "XDTGraphVideo") || node.text("video_url") != null ||
         objects(node.optJSONArray("video_versions")).isNotEmpty() || node.text("video_dash_manifest") != null ||
         node.text("video_dashmpd") != null
 
@@ -232,6 +273,7 @@ object InstagramReader {
         mpd.children("Period").forEach { period ->
             val periodVideos = mutableListOf<Pair<InstagramVariant, Boolean>>()
             val periodAudios = mutableListOf<InstagramVariant>()
+            var hasAudioRepresentation = false
             period.children("AdaptationSet").forEach { adaptation ->
                 adaptation.children("Representation").forEach representation@ { rep ->
                     val scopes = listOf(mpd, period, adaptation, rep)
@@ -242,6 +284,7 @@ object InstagramReader {
                     val type = attribute("contentType").ifBlank { mime.substringBefore('/') }.lowercase()
                     val codecs = attribute("codecs").lowercase().split(',').map { it.trim() }
                     val muxed = type == "video" && codecs.any { it.startsWith("mp4a") }
+                    if (type == "audio") hasAudioRepresentation = true
                     val urls = rep.children("BaseURL").mapNotNull { httpUrl(it.textContent.trim()) }
                     if (type == "video") manifestVideoUrls += urls
                     if (scopes.any { scope -> scope.children().any { it.name() in setOf("SegmentTemplate", "SegmentList", "ContentProtection") } }) return@representation
@@ -262,7 +305,12 @@ object InstagramReader {
             val audio = ranked(periodAudios).firstOrNull()
             audios += periodAudios
             videos += periodVideos.mapNotNull { (video, muxed) ->
-                if (muxed) video else audio?.let { video.copy(audioUrl = it.url) }
+                when {
+                    muxed -> video
+                    audio != null -> video.copy(audioUrl = audio.url)
+                    !hasAudioRepresentation -> video.copy(hasAudio = false)
+                    else -> null // An advertised but unsupported audio track must not silently disappear.
+                }
             }
         }
         // Separate periods need concatenation; a resource from one is not the complete reel or its full audio.
@@ -292,7 +340,11 @@ object InstagramReader {
     }.thenByDescending { it.width.toLong() * it.height }.thenByDescending { maxOf(it.width, it.height) }
         .thenByDescending { it.bitrate }.thenByDescending { it.sizeBytes }
 
-    private fun ranked(variants: List<InstagramVariant>): List<InstagramVariant> = variants.sortedWith(QUALITY).distinctBy { it.url }
+    private val PHOTO_QUALITY = compareByDescending<InstagramVariant> { it.width.toLong() * it.height }
+        .thenByDescending { maxOf(it.width, it.height) }.thenByDescending { it.sizeBytes }
+
+    private fun ranked(variants: List<InstagramVariant>, photo: Boolean = false): List<InstagramVariant> =
+        variants.sortedWith(if (photo) PHOTO_QUALITY else QUALITY).distinctBy { it.url }
 
     private fun objects(array: JSONArray?): List<JSONObject> = if (array == null) emptyList() else
         (0 until array.length()).mapNotNull { array.optJSONObject(it) }

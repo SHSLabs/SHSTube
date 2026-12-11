@@ -217,11 +217,17 @@ class BrowserViewModel(
                 pageFetch?.invoke(embed)?.let { html -> withContext(Dispatchers.Default) { InstagramReader.parseEmbed(html) } }
             }
         }
+        // A page-session embed can also contain only the reel's poster; keep the video fallback reachable.
+        if (InstagramReader.isVideoPermalink(url) && post?.items?.none { it.isVideo } == true) post = null
         com.shslabs.shstube.core.common.QtLog.i("InstagramTiming",
             "browser reader ${if (post == null) "miss" else "success"} in ${System.currentTimeMillis() - started} ms")
+        val fallback = if (post == null && allowPageFetch) instagram.readVideoFallback(url) else null
         // A navigation during extraction must not reopen the old post's sheet.
-        if (!active || post == null || pathOf(_ui.value.url) != pathOf(url)) return@withLock false
-        val target = post.sheetTarget(url, instagram)
+        if (!active || pathOf(_ui.value.url) != pathOf(url)) return@withLock false
+        val target = post?.sheetTarget(url, instagram) ?: fallback?.let {
+            SheetTarget.Direct(it.title, url, it.thumbnail, it.options, it.headers,
+                items = it.options.any { option -> option.itemId != null }, durationSec = it.durationSec)
+        } ?: return@withLock false
         instagramResult = url to target
         instagramResultAt = System.currentTimeMillis()
         sheet.openDirect(target)
@@ -334,7 +340,7 @@ class BrowserViewModel(
             instagramOpened = null
             instagramPageAttempts.remove(s.url)
             viewModelScope.launch {
-                if (!openInstagram(s.url)) {
+                if (!openInstagram(s.url) && active && pathOf(_ui.value.url) == pathOf(s.url)) {
                     instagramFailed = s.url
                     downloadPlaying(isNativePage)
                 }
@@ -361,7 +367,10 @@ class BrowserViewModel(
         }
         // Facebook's page data lists the first post it loaded, not the reel or feed video being watched now
         // (reels are a reel's own address: the sheet reads that post directly).
-        val declared = s.pageMedia.takeUnless { com.shslabs.shstube.core.extractor.FacebookReader.isFacebook(s.url) }
+        // Instagram's generic page data may be a poster or a partial carousel; only its post reader owns photos.
+        val declared = s.pageMedia.takeUnless {
+            com.shslabs.shstube.core.extractor.FacebookReader.isFacebook(s.url) || InstagramReader.isSupportedUrl(s.url)
+        }
         // A photo post (TikTok photo mode): its photos, plus a video of them with the post's music.
         if (declared != null && declared.photos.isNotEmpty()) {
             sheet.openDirect(SheetTarget.Direct(

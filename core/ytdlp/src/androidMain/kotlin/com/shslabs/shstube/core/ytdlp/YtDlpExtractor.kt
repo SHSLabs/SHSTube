@@ -4,9 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.shslabs.shstube.core.extractor.ExtractedPage
 import com.shslabs.shstube.core.extractor.UniversalExtractor
-import com.shslabs.shstube.core.model.DownloadOption
-import com.shslabs.shstube.core.model.FormatKind
-import com.shslabs.shstube.core.model.StreamProtocol
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
@@ -22,13 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 
 /**
  * yt-dlp running on-device (bundled Python). Used for every site the app has no native extractor for.
@@ -176,9 +167,7 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
             .onFailure { Log.w(TAG, "yt-dlp failed for $url: ${it.message?.takeLast(600)}") }
             .getOrNull() ?: return null
         val root = runCatching { json.parseToJsonElement(out).jsonObject }.getOrNull() ?: return null
-        // A playlist/multi-video page: take its first real entry.
-        val info = (root["entries"] as? JsonArray)?.firstOrNull { it is JsonObject }?.jsonObject ?: root
-        return YtDlpFormats.toPage(info)
+        return YtDlpFormats.fromRoot(root, url)
     }
 
     companion object {

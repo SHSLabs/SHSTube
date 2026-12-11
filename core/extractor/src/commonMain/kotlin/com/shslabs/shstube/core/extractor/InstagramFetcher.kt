@@ -1,6 +1,7 @@
 package com.shslabs.shstube.core.extractor
 
 import com.shslabs.shstube.core.common.QtLog
+import com.shslabs.shstube.core.model.FormatKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -18,17 +19,21 @@ interface InstagramSession {
 internal expect fun instagramSession(scope: org.koin.core.scope.Scope): InstagramSession
 
 /** The existing reader's bounded HTTP entry point, shared by the sheet and browser. */
-class InstagramFetcher(client: OkHttpClient, private val session: InstagramSession) {
+class InstagramFetcher(
+    client: OkHttpClient,
+    private val session: InstagramSession,
+    private val fallback: UniversalExtractor? = null,
+) {
     private val http = client.newBuilder().callTimeout(8, TimeUnit.SECONDS).followRedirects(false).build()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private data class Key(val api: String, val headers: Map<String, String>)
+    private data class Key(val api: String, val headers: Map<String, String>, val videoOnly: Boolean)
     private data class Read(val post: InstagramPost?, val finishedAt: Long)
     private val reads = linkedMapOf<Key, Deferred<Read>>()
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun read(url: String): InstagramPost? {
         val api = InstagramReader.requestApiUrl(url) ?: return null
-        val key = Key(api, session.headersFor(api))
+        val key = Key(api, session.headersFor(api), InstagramReader.isVideoPermalink(url))
         // A share, page completion and manual Download can race. They share one bounded read, including misses.
         val task = synchronized(reads) {
             reads.entries.removeAll { (_, task) ->
@@ -41,13 +46,16 @@ class InstagramFetcher(client: OkHttpClient, private val session: InstagramSessi
                 val started = System.currentTimeMillis()
                 val csrf = key.headers["Cookie"]?.split(';')?.map { it.trim() }
                     ?.firstOrNull { it.startsWith("csrftoken=") }?.substringAfter('=')
-                val post = get(api, key.headers + InstagramReader.API_HEADERS +
+                val apiHeaders = key.headers + InstagramReader.API_HEADERS +
                     (csrf?.let { mapOf("X-CSRFToken" to it) } ?: emptyMap()) + mapOf(
-                    "Accept" to "application/json", "Referer" to url, "Origin" to "https://www.instagram.com",
-                ))?.let { InstagramReader.parseApi(it, InstagramReader.storyId(url)) }
+                        "Accept" to "application/json", "Referer" to url, "Origin" to "https://www.instagram.com",
+                    )
+                fun matchesPermalink(post: InstagramPost) = !key.videoOnly || post.items.any { it.isVideo }
+                val post = get(api, apiHeaders)?.let { InstagramReader.parseApi(it, InstagramReader.storyId(url)) }
+                    ?.takeIf(::matchesPermalink)
                     ?: InstagramReader.requestEmbedUrl(url)?.let { embed ->
                         get(embed, session.headersFor(embed) + mapOf("Referer" to url, "Accept" to "text/html"))
-                            ?.let(InstagramReader::parseEmbed)
+                            ?.let(InstagramReader::parseEmbed)?.takeIf(::matchesPermalink)
                     }
                 QtLog.i("InstagramTiming", "reader ${if (post == null) "miss" else "success"} in ${System.currentTimeMillis() - started} ms")
                 Read(post, System.currentTimeMillis())
@@ -57,6 +65,19 @@ class InstagramFetcher(client: OkHttpClient, private val session: InstagramSessi
             }
         }
         return task.await().post
+    }
+
+    /** The site engine is a fallback for API/schema misses, never generic poster-image discovery. */
+    suspend fun readVideoFallback(url: String): ExtractedPage? {
+        if (!InstagramReader.isSupportedUrl(url)) return null
+        val page = fallback?.extract(url, session.headersFor(url) + ("Referer" to url)) ?: return null
+        if (page.options.none { it.kind == FormatKind.VIDEO }) return null
+        // An origin's login cookie must never be copied to a CDN URL by the site engine's headers.
+        val sharedHeaders = page.headers.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+        return page.copy(headers = sharedHeaders, options = page.options.map { option ->
+            option.copy(headers = sharedHeaders + option.headers.filterKeys { !it.equals("Cookie", ignoreCase = true) } +
+                mediaHeaders(listOfNotNull(option.url, option.audioUrl), url))
+        })
     }
 
     /** Called separately for every media origin, including carousel images and separate audio. */

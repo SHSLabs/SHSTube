@@ -14,8 +14,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -95,8 +93,7 @@ class DesktopYtDlpExtractor(client: OkHttpClient) : UniversalExtractor {
         }
         val out = run(cmd, 90) ?: return null
         val root = runCatching { json.parseToJsonElement(out).jsonObject }.getOrNull() ?: return null
-        val info = (root["entries"] as? JsonArray)?.firstOrNull { it is JsonObject }?.jsonObject ?: root
-        return YtDlpFormats.toPage(info)
+        return YtDlpFormats.fromRoot(root, url)
     }
 
     /** Runs [cmd] and returns what it printed, or null when it failed or took longer than [timeoutSec]. */

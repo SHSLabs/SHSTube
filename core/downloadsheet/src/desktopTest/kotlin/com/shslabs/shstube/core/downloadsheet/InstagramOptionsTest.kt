@@ -69,11 +69,20 @@ class InstagramOptionsTest {
     }
 
     @Test
-    fun selectingOnePhotoQualityDoesNotSelectTheOtherVariants() {
+    fun silentVideoDoesNotOfferAudioExtraction() {
+        val item = video("silent").let { it.copy(variants = it.variants.map { variant -> variant.copy(hasAudio = false) }) }
+        val target = InstagramPost("Silent reel", null, null, listOf(item)).sheetTarget(page, fetcher)
+        assertEquals(2, target.options.size)
+        assertTrue(target.options.all { it.kind == FormatKind.VIDEO })
+    }
+
+    @Test
+    fun photoOptionsDiscardLowerResolutionsEvenForUnsortedInput() {
         val photo = InstagramItem(false, "https://cdn.example/photo.jpg", null, 1080, 1080,
-            variants = listOf(InstagramVariant("https://cdn.example/photo.jpg", 1080, 1080),
-                InstagramVariant("https://cdn.example/small.jpg", 640, 640)))
+            variants = listOf(InstagramVariant("https://cdn.example/small.jpg", 640, 640),
+                InstagramVariant("https://cdn.example/photo.jpg", 1080, 1080)))
         val target = InstagramPost("Photo", null, null, listOf(photo)).sheetTarget(page, fetcher)
+        assertEquals("https://cdn.example/photo.jpg", target.options.single().url)
         assertEquals(1, initialPostChoices(target.options).size)
         assertEquals(0, target.options.count { it.extractAudio })
     }

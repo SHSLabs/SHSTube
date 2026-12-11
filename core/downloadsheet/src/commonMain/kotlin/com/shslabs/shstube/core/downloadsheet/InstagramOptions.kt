@@ -2,6 +2,7 @@ package com.shslabs.shstube.core.downloadsheet
 
 import com.shslabs.shstube.core.extractor.InstagramFetcher
 import com.shslabs.shstube.core.extractor.InstagramPost
+import com.shslabs.shstube.core.extractor.InstagramVariant
 import com.shslabs.shstube.core.model.DownloadOption
 import com.shslabs.shstube.core.model.FormatKind
 
@@ -19,11 +20,16 @@ fun InstagramPost.sheetTarget(pageUrl: String, fetcher: InstagramFetcher): Sheet
             val name = (if (item.isVideo) "Video" else "Photo") + if (items.size > 1) " ${index + 1}" else ""
             val duration = item.durationSec?.toLong()
             fun dimensions(w: Int, h: Int) = if (w > 0 && h > 0) "$w × $h" else name
-            item.variants.forEachIndexed { variantIndex, variant ->
+            val variants = if (item.isVideo) item.variants else item.variants.sortedWith(
+                compareByDescending<InstagramVariant> { it.width.toLong() * it.height }
+                    .thenByDescending { maxOf(it.width, it.height) }.thenByDescending { it.sizeBytes },
+            ).take(1)
+            variants.forEachIndexed { variantIndex, variant ->
                 val shortSide = minOf(variant.width, variant.height).coerceAtLeast(0)
                 add(DownloadOption(
                     id = "$key-v$variantIndex", kind = if (item.isVideo) FormatKind.VIDEO else FormatKind.IMAGE,
-                    title = if (shortSide > 0 && item.isVideo) "${shortSide}p" else if (!item.isVideo) "Photo" else "Original", info = dimensions(variant.width, variant.height),
+                    title = if (shortSide > 0 && item.isVideo) "${shortSide}p" else if (!item.isVideo) "Photo" else "Original",
+                    info = dimensions(variant.width, variant.height) + if (item.isVideo && variant.bitrate > 0) " · ${variant.bitrate / 1000} kbps" else "",
                     ext = if (item.isVideo) "mp4" else "jpg", mimeType = if (item.isVideo) "video/mp4" else "image/jpeg",
                     url = variant.url, audioUrl = variant.audioUrl, protocol = variant.protocol,
                     sizeBytes = variant.sizeBytes, bitrate = variant.bitrate / 1000, height = shortSide,
@@ -43,7 +49,7 @@ fun InstagramPost.sheetTarget(pageUrl: String, fetcher: InstagramFetcher): Sheet
                 }
                 if (item.audioVariants.isEmpty()) {
                     // Progressive sources are muxed. Prefer the smallest for audio extraction, not the largest video.
-                    val source = item.variants.lastOrNull()
+                    val source = item.variants.lastOrNull { it.hasAudio && it.audioUrl == null }
                     if (source != null) add(DownloadOption(
                         id = "$key-extract", kind = FormatKind.AUDIO, title = "Extract audio (M4A)",
                         info = "Downloads the video, then keeps its audio", ext = "m4a", mimeType = "audio/mp4",

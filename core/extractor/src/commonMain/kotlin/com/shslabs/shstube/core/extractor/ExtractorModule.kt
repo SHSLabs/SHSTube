@@ -20,7 +20,7 @@ val extractorModule = module {
     single<MediaExtractor> { get<NewPipeMediaExtractor>() }
     single { WebMediaFinder(get()) }
     single<InstagramSession> { instagramSession(this) }
-    single { InstagramFetcher(get(), get()) }
+    single { InstagramFetcher(get(), get(), get<UniversalExtractor>()) }
     single { SponsorBlockClient(get()) }
     single { HlsClient(get()) }
     single { StreamResolver(get(), get()) }
