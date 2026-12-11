@@ -1,11 +1,10 @@
 package com.shslabs.shstube.feature.home
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,15 +18,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,361 +38,287 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import com.shslabs.shstube.core.common.Format
-import com.shslabs.shstube.core.data.MediaRepository
+import coil3.compose.AsyncImage
+import com.shslabs.shstube.core.data.LocalPlaylistRepository
+import com.shslabs.shstube.core.data.music.MusicRepository
 import com.shslabs.shstube.core.designsystem.LocalBottomBarHeight
-import com.shslabs.shstube.core.designsystem.MonoTextStyle
 import com.shslabs.shstube.core.designsystem.QtDepth
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.spacing
-import com.shslabs.shstube.core.model.ItemKind
-import com.shslabs.shstube.core.model.MediaItem
-import com.shslabs.shstube.core.model.SearchFilter
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import com.shslabs.shstube.core.model.LocalPlaylist
+import com.shslabs.shstube.core.model.MusicAlbum
+import com.shslabs.shstube.core.model.MusicArtist
+import com.shslabs.shstube.core.model.MusicContext
+import com.shslabs.shstube.core.model.MusicError
+import com.shslabs.shstube.core.model.MusicErrorKind
+import com.shslabs.shstube.core.model.MusicResult
+import com.shslabs.shstube.core.model.MusicSection
+import com.shslabs.shstube.core.model.MusicTrack
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onStart
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.material3.CardDefaults
+import com.shslabs.shstube.feature.home.music.MusicArtwork
+import com.shslabs.shstube.feature.home.music.displayName
+import com.shslabs.shstube.core.ui.readableWidth
+import com.shslabs.shstube.feature.home.music.label
+import com.shslabs.shstube.feature.home.music.MusicState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 
-/** Music shelves retain their own list, cover, artist and playlist layouts. */
-enum class ShelfStyle { SPEED_DIAL, QUICK_PICKS, SONGS, ARTISTS, PLAYLISTS }
 
-data class MusicShelf(val title: String, val items: List<MediaItem>, val style: ShelfStyle)
-
-/** A mood chip and the YouTube Music searches its shelves come from (song search, playlist search). */
-data class Mood(val label: String, val shelves: List<Triple<String, String, ShelfStyle>>)
-
-private val moods = listOf(
-    Mood("For you", listOf(
-        Triple("Speed dial", "top hits", ShelfStyle.SPEED_DIAL),
-        Triple("Quick picks", "trending songs", ShelfStyle.QUICK_PICKS),
-        // Built from the artists of the songs above (see MusicViewModel).
-        Triple("Artists for you", "", ShelfStyle.ARTISTS),
-        Triple("Rediscover", "best songs of all time", ShelfStyle.SONGS),
-        Triple("Featured playlists", "top hits playlist", ShelfStyle.PLAYLISTS),
-        Triple("New releases", "new songs", ShelfStyle.SONGS),
-        Triple("Chill & lofi", "lofi chill songs", ShelfStyle.SONGS),
-    )),
-    Mood("Relax", listOf(Triple("Quick picks", "relaxing songs", ShelfStyle.QUICK_PICKS), Triple("Calm playlists", "relaxing music playlist", ShelfStyle.PLAYLISTS), Triple("Acoustic", "acoustic songs", ShelfStyle.SONGS))),
-    Mood("Energize", listOf(Triple("Quick picks", "energetic songs", ShelfStyle.QUICK_PICKS), Triple("Upbeat playlists", "upbeat playlist", ShelfStyle.PLAYLISTS), Triple("Dance hits", "dance hits", ShelfStyle.SONGS))),
-    Mood("Workout", listOf(Triple("Quick picks", "workout songs", ShelfStyle.QUICK_PICKS), Triple("Gym playlists", "workout music playlist", ShelfStyle.PLAYLISTS), Triple("Running", "running songs", ShelfStyle.SONGS))),
-    Mood("Romance", listOf(Triple("Quick picks", "romantic songs", ShelfStyle.QUICK_PICKS), Triple("Love playlists", "romantic songs playlist", ShelfStyle.PLAYLISTS), Triple("Love ballads", "love ballads", ShelfStyle.SONGS))),
-    Mood("Sad", listOf(Triple("Quick picks", "sad songs", ShelfStyle.QUICK_PICKS), Triple("Heartbreak playlists", "sad songs playlist", ShelfStyle.PLAYLISTS), Triple("Slow & emotional", "emotional songs", ShelfStyle.SONGS))),
-    Mood("Party", listOf(Triple("Quick picks", "party songs", ShelfStyle.QUICK_PICKS), Triple("Party playlists", "party playlist", ShelfStyle.PLAYLISTS), Triple("Club hits", "club hits", ShelfStyle.SONGS))),
-    Mood("Focus", listOf(Triple("Quick picks", "focus music", ShelfStyle.QUICK_PICKS), Triple("Study playlists", "study music playlist", ShelfStyle.PLAYLISTS), Triple("Instrumental", "instrumental music", ShelfStyle.SONGS))),
-    Mood("Bollywood", listOf(Triple("Quick picks", "bollywood hits", ShelfStyle.QUICK_PICKS), Triple("Bollywood playlists", "bollywood playlist", ShelfStyle.PLAYLISTS), Triple("Arijit Singh", "arijit singh songs", ShelfStyle.SONGS))),
-    Mood("Bangla", listOf(Triple("Quick picks", "bangla songs", ShelfStyle.QUICK_PICKS), Triple("Bangla playlists", "bangla song playlist", ShelfStyle.PLAYLISTS), Triple("Bangla band", "bangla band songs", ShelfStyle.SONGS))),
-)
-
-data class MusicUiState(
-    val mood: Int = 0,
-    val shelves: List<MusicShelf> = emptyList(),
+data class MusicHomeUiState(
     val loading: Boolean = false,
-    val refreshing: Boolean = false,
-    val error: String? = null,
+    val sections: List<MusicSection> = emptyList(),
+    val errors: List<MusicError> = emptyList(),
+    val stale: Boolean = false,
+    val loaded: Boolean = false,
 )
 
-class MusicViewModel(private val media: MediaRepository) : ViewModel() {
-    private val _ui = MutableStateFlow(MusicUiState())
-    val ui: StateFlow<MusicUiState> = _ui
-    /** Shelves already loaded per mood, so switching chips back is instant. */
-    private val cache = mutableMapOf<Int, List<MusicShelf>>()
-    private var job: Job? = null
+class MusicViewModel(private val music: MusicRepository) : ViewModel() {
+    private val _ui = MutableStateFlow(MusicHomeUiState())
+    val ui: StateFlow<MusicHomeUiState> = _ui
 
-    /** "Artists for you": the artists of the songs shown, each looked up as an artist (their own channel and picture). */
-    private suspend fun withArtists(mood: Int, shelves: List<MusicShelf>): List<MusicShelf> {
-        val at = moods[mood].shelves.indexOfFirst { it.third == ShelfStyle.ARTISTS }
-        if (at < 0) return shelves
-        val names = shelves.filter { it.style != ShelfStyle.PLAYLISTS }.flatMap { s -> s.items.map { it.uploader } }
-            .map { it.removeSuffix(" - Topic").substringBefore(",").substringBefore(" & ").substringBefore(" x ").trim() }
-            // Compilation channels ("Top Hits 2023", "Lofi Music") aren't artists.
-            .filter { it.length in 2..40 && !Regex("""(?i)\b(top|hits?|songs?|playlists?|music|mix|lofi|official|records?|vevo)\b|\d{4}""").containsMatchIn(it) }
-            .distinctBy { it.lowercase() }.take(10)
-        val artists = coroutineScope {
-            // Only results that are that artist (same name), not a channel that merely mentions it.
-            names.map { n ->
-                async {
-                    runCatching { media.search(n, SearchFilter.MUSIC_ARTISTS).items.firstOrNull { it.kind == ItemKind.CHANNEL && it.title.equals(n, ignoreCase = true) } }.getOrNull()
-                        ?.let { it.copy(thumbnail = musicArt(it.thumbnail, it.url)) }
-                }
-            }.awaitAll().filterNotNull().distinctBy { it.url }
-        }
-        if (artists.size < 3) return shelves
-        val title = moods[mood].shelves[at].first
-        // Same place as in the mood's list (after the shelves before it that loaded).
-        val before = moods[mood].shelves.take(at).count { m -> shelves.any { it.title == m.first } }
-        return shelves.toMutableList().apply { add(before, MusicShelf(title, artists, ShelfStyle.ARTISTS)) }
+    fun ensure() {
+        if (!_ui.value.loaded && !_ui.value.loading) refresh()
     }
 
-    fun ensure() { if (_ui.value.shelves.isEmpty() && !_ui.value.loading) select(_ui.value.mood) }
+    private var request = 0L
+    private var job: kotlinx.coroutines.Job? = null
 
-    fun select(mood: Int, refresh: Boolean = false) {
+    fun refresh() {
         job?.cancel()
-        if (refresh) cache.remove(mood)
-        cache[mood]?.let { _ui.value = MusicUiState(mood, it); return }
-        _ui.update { MusicUiState(mood, if (refresh) it.shelves else emptyList(), loading = !refresh, refreshing = refresh) }
+        val generation = ++request
+        _ui.update { it.copy(loading = true, errors = emptyList()) }
         job = viewModelScope.launch {
-            val shelves = coroutineScope {
-                moods[mood].shelves.filter { it.third != ShelfStyle.ARTISTS }.map { (title, query, style) ->
-                    async {
-                        val filter = when (style) {
-                            ShelfStyle.PLAYLISTS -> SearchFilter.PLAYLISTS
-                            ShelfStyle.ARTISTS -> SearchFilter.MUSIC_ARTISTS
-                            else -> SearchFilter.MUSIC
-                        }
-                        runCatching { media.search(query, filter).items }.getOrNull()
-                            // Songs, not hour-long mixes or live radio.
-                            ?.filter {
-                                when (style) {
-                                    ShelfStyle.PLAYLISTS -> it.kind == ItemKind.PLAYLIST
-                                    ShelfStyle.ARTISTS -> it.kind == ItemKind.CHANNEL
-                                    else -> it.kind == ItemKind.VIDEO && !it.isLive && it.durationSec <= 600
-                                }
-                            }
-                            ?.map { it.copy(thumbnail = musicArt(it.thumbnail, it.url)) }
-                            ?.take(if (style == ShelfStyle.QUICK_PICKS || style == ShelfStyle.SPEED_DIAL) 17 else 12)
-                            ?.takeIf { it.isNotEmpty() }?.let { MusicShelf(title, it, style) }
-                    }
-                }.awaitAll().filterNotNull()
-            }.let { songs -> withArtists(mood, songs) }
-            if (shelves.isNotEmpty()) cache[mood] = shelves
-            _ui.value = MusicUiState(mood, shelves, error = if (shelves.isEmpty()) "Couldn't load music. Check your connection." else null)
+            val results = try {
+                music.home(MusicContext())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val kind = if (error is java.io.IOException) MusicErrorKind.OFFLINE else MusicErrorKind.TEMPORARY
+                listOf(MusicResult.Failure(MusicError(kind, error.message ?: "Provider sections could not be loaded")))
+            }
+            val successes = results.filterIsInstance<MusicResult.Success<List<MusicSection>>>()
+            val failures = results.filterIsInstance<MusicResult.Failure>().map { it.error }
+            if (generation == request) _ui.value = MusicHomeUiState(
+                loading = false,
+                sections = successes.flatMap { it.value },
+                errors = failures,
+                stale = successes.any { it.stale },
+                loaded = true,
+            )
         }
     }
 }
 
-/** Mood filters and all existing music shelves use flat surfaces and neutral controls. */
 @Composable
-internal fun MusicHome(actions: HomeActions, onDownload: (MediaItem) -> Unit) {
+internal fun MusicHome(actions: HomeActions) {
     val vm = koinViewModel<MusicViewModel>()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val space = MaterialTheme.spacing
     LaunchedEffect(Unit) { vm.ensure() }
     Column(Modifier.fillMaxSize()) {
-        LazyRow(
-            modifier = Modifier.selectableGroup(),
-            contentPadding = PaddingValues(horizontal = space.lg, vertical = space.xs),
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = space.lg, vertical = space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Music", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            TextButton(
+                shape = MaterialTheme.shapes.medium,
+                onClick = { actions.openMusicSearch("") },
+                modifier = Modifier.heightIn(min = space.xxxxxl).semantics { contentDescription = "Search music from providers" },
+            ) {
+                Icon(QtIcons.Search, null, Modifier.size(space.xl))
+                Text("Search", Modifier.padding(start = space.sm))
+            }
+        }
+        LazyColumn(
+            Modifier.fillMaxSize().readableWidth(),
+            contentPadding = PaddingValues(bottom = space.xxl + LocalBottomBarHeight.current),
+            verticalArrangement = Arrangement.spacedBy(space.xxl),
+        ) {
+            item(key = "local-playlists") { MyPlaylists(actions) }
+            item(key = "availability") {
+                Text("Provider catalog browsing only. Playback and downloads are coming in the next update.", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (ui.loading) item(key = "loading") { MusicState("Loading provider music", progress = true) }
+            if (ui.stale) item(key = "offline-cache") {
+                Text("Offline or provider unavailable. Showing cached catalog metadata.", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (ui.errors.isNotEmpty()) item(key = "errors") {
+                MusicState(
+                    if (ui.errors.all { it.kind == MusicErrorKind.OFFLINE }) "Offline" else "Some providers are unavailable",
+                    ui.errors.joinToString(" ") { it.message }, onRetry = if (ui.loading) null else vm::refresh,
+                )
+            }
+            if (ui.loaded && !ui.loading && ui.sections.isEmpty() && ui.errors.isEmpty()) item(key = "empty") {
+                MusicState("No provider sections are available", "The connected sources returned no sections.", onRetry = vm::refresh)
+            }
+            items(ui.sections, key = { "${it.page.source}:${it.id}" }) { section -> MusicSectionContent(section, actions) }
+            if (!ui.loading && ui.sections.isNotEmpty()) item(key = "refresh") {
+                TextButton(shape = MaterialTheme.shapes.medium, onClick = vm::refresh, modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Refresh provider sections") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicSectionContent(section: MusicSection, actions: HomeActions) {
+    val space = MaterialTheme.spacing
+    Column(verticalArrangement = Arrangement.spacedBy(space.md)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = space.lg),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(section.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+                Text(section.page.source.displayName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(shape = MaterialTheme.shapes.medium, onClick = { actions.openMusicSourceSearch(section.page.source) }, modifier = Modifier.heightIn(min = space.xxxxxl)) {
+                Text("Search source", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        val facts = remember(section) {
+            (section.page.tracks.flatMap { it.facets } + section.page.albums.flatMap { it.facets })
+                .distinctBy { Triple(it.kind, it.evidence.scope, it.evidence.value) }
+                .take(8)
+        }
+        if (facts.isNotEmpty()) LazyRow(
+            contentPadding = PaddingValues(horizontal = space.lg),
             horizontalArrangement = Arrangement.spacedBy(space.sm),
         ) {
-            itemsIndexed(moods) { index, mood -> HomeFilterChip(mood.label, ui.mood == index, { vm.select(index) }) }
+            items(facts, key = { "${it.kind}:${it.evidence.scope}:${it.evidence.value}" }) { fact ->
+                Text(
+                    "${fact.kind.label} · ${fact.evidence.scope.name.lowercase().replace('_', ' ')}: ${fact.evidence.value}",
+                    modifier = Modifier.border(QtDepth.Border, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small).padding(space.sm),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        when {
-            ui.loading -> MusicLoading()
-            ui.error != null && ui.shelves.isEmpty() -> MusicError(ui.error!!, { vm.select(ui.mood, refresh = true) })
-            else -> {
-                val pull = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
-                PullToRefreshBox(
-                    ui.refreshing, onRefresh = { vm.select(ui.mood, refresh = true) }, Modifier.fillMaxSize(), state = pull,
-                    indicator = {
-                        androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
-                            pull, ui.refreshing, Modifier.align(Alignment.TopCenter),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    },
-                ) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = space.xs, bottom = space.xxl + LocalBottomBarHeight.current)) {
-                    item(key = "mine") { MyPlaylists(actions) }
-                    items(ui.shelves, key = { it.title }) { shelf ->
-                        Column(Modifier.padding(top = space.xxl)) {
-                            ShelfHeader(shelf, onPlayAll = { if (shelf.style.playable) actions.playMusic(shelf.items, 0) })
-                            when (shelf.style) {
-                                ShelfStyle.SPEED_DIAL -> SpeedDial(shelf.items, onPlay = { actions.playMusic(shelf.items, it) },
-                                    onShuffle = { actions.playMusic(shelf.items.shuffled(), 0) })
-                                ShelfStyle.ARTISTS -> LazyRow(contentPadding = PaddingValues(horizontal = space.lg), horizontalArrangement = Arrangement.spacedBy(space.lg)) {
-                                    items(shelf.items, key = { it.url }) { item -> ArtistCard(item) { actions.openItem(item) } }
-                                }
-                                ShelfStyle.QUICK_PICKS -> QuickPicks(shelf.items, onPlay = { actions.playMusic(shelf.items, it) }, onDownload = onDownload)
-                                ShelfStyle.SONGS -> LazyRow(contentPadding = PaddingValues(horizontal = space.lg), horizontalArrangement = Arrangement.spacedBy(space.lg)) {
-                                    itemsIndexed(shelf.items, key = { _, it -> it.url }) { index, item -> SongCard(item, { actions.playMusic(shelf.items, index) }, { onDownload(item) }) }
-                                }
-                                ShelfStyle.PLAYLISTS -> LazyRow(contentPadding = PaddingValues(horizontal = space.lg), horizontalArrangement = Arrangement.spacedBy(space.lg)) {
-                                    items(shelf.items, key = { it.url }) { item -> PlaylistCard(item) { actions.openItem(item) } }
-                                }
-                            }
-                        }
-                    }
-                }
-                }
+        if (section.page.tracks.isEmpty() && section.page.albums.isEmpty() && section.page.artists.isEmpty()) {
+            Text("No catalog entries in this section.", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (section.page.tracks.isNotEmpty()) LazyRow(
+            contentPadding = PaddingValues(horizontal = space.lg),
+            horizontalArrangement = Arrangement.spacedBy(space.md),
+        ) {
+            items(section.page.tracks, key = { it.key.encoded() }) { track ->
+                MusicTrackCard(track, actions, Modifier.width(space.xxxxxl * 4))
+            }
+        }
+        if (section.page.albums.isNotEmpty()) LazyRow(
+            contentPadding = PaddingValues(horizontal = space.lg),
+            horizontalArrangement = Arrangement.spacedBy(space.md),
+        ) {
+            items(section.page.albums, key = { it.key.encoded() }) { album ->
+                MusicAlbumCard(album, actions, Modifier.width(space.xxxxxl * 4))
+            }
+        }
+        if (section.page.artists.isNotEmpty()) LazyRow(
+            contentPadding = PaddingValues(horizontal = space.lg),
+            horizontalArrangement = Arrangement.spacedBy(space.md),
+        ) {
+            items(section.page.artists, key = { it.key.encoded() }) { artist ->
+                MusicArtistCard(artist, actions, Modifier.width(space.xxxxxl * 3))
             }
         }
     }
 }
 
 @Composable
-private fun ShelfHeader(shelf: MusicShelf, onPlayAll: () -> Unit) {
-    val space = MaterialTheme.spacing
-    Row(Modifier.fillMaxWidth().padding(start = space.lg, end = space.sm, bottom = space.sm), verticalAlignment = Alignment.CenterVertically) {
-        Text(shelf.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).semantics { heading() })
-        if (shelf.style.playable && shelf.style != ShelfStyle.SPEED_DIAL) {
-            MusicTextAction("Play all", "Play all songs in ${shelf.title}", onPlayAll)
-        }
-    }
-}
-
-/** Four song rows per column, with width limited on larger windows. */
-@Composable
-private fun QuickPicks(songs: List<MediaItem>, onPlay: (Int) -> Unit, onDownload: (MediaItem) -> Unit) {
-    val space = MaterialTheme.spacing
-    BoxWithConstraints {
-        val column = minOf((maxWidth - space.lg * 2).coerceAtLeast(space.xxxxxl), space.xxxxxl * 8 + space.xxxl)
-        LazyRow(contentPadding = PaddingValues(horizontal = space.lg), horizontalArrangement = Arrangement.spacedBy(space.lg)) {
-            items(songs.indices.chunked(4), key = { it.first() }) { group ->
-                Column(Modifier.width(column)) {
-                    group.forEach { index -> SongRow(songs[index], { onPlay(index) }, { onDownload(songs[index]) }) }
-                }
-            }
-        }
-    }
+private fun MusicHomeCard(label: String, onClick: () -> Unit, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(
+        onClick = onClick, modifier = modifier.semantics { contentDescription = label },
+        shape = MaterialTheme.shapes.medium,
+        border = androidx.compose.foundation.BorderStroke(QtDepth.Border, MaterialTheme.colorScheme.outline),
+        elevation = CardDefaults.outlinedCardElevation(
+            defaultElevation = QtDepth.Elevation, pressedElevation = QtDepth.Elevation,
+            focusedElevation = QtDepth.Elevation, hoveredElevation = QtDepth.Elevation,
+            draggedElevation = QtDepth.Elevation, disabledElevation = QtDepth.Elevation,
+        ), content = content,
+    )
 }
 
 @Composable
-private fun SongRow(item: MediaItem, onPlay: () -> Unit, onDownload: () -> Unit) {
-    val space = MaterialTheme.spacing
-    Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-            .clickable(role = Role.Button, onClickLabel = "Play ${item.title}", onClick = onPlay)
-            .padding(vertical = space.sm), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        HomeThumbnail(item.thumbnail, Modifier.size(space.xxxxxl))
-        Column(Modifier.weight(1f).padding(horizontal = space.md)) {
-            Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(item.uploader, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (item.durationSec > 0) Text(Format.duration(item.durationSec), style = MonoTextStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        HomeIconAction(QtIcons.Download, "Download ${item.title}", onDownload)
-    }
-}
-
-/** Square cover and separate text/action area keep titles readable in either theme. */
-@Composable
-private fun SongCard(item: MediaItem, onPlay: () -> Unit, onDownload: () -> Unit) {
-    val space = MaterialTheme.spacing
-    Column(Modifier.width(space.xxxxxl * 3 + space.xxl)) {
-        Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-            .clickable(role = Role.Button, onClickLabel = "Play ${item.title}", onClick = onPlay)) {
-            HomeThumbnail(item.thumbnail, Modifier.fillMaxWidth().aspectRatio(1f))
-            Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = space.sm))
-            Text(item.uploader, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (item.durationSec > 0) Text(Format.duration(item.durationSec), style = MonoTextStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            else Box(Modifier.weight(1f))
-            HomeIconAction(QtIcons.Download, "Download ${item.title}", onDownload)
-        }
-    }
-}
-
-@Composable
-private fun PlaylistCard(item: MediaItem, onClick: () -> Unit) {
-    val space = MaterialTheme.spacing
-    Column(Modifier.width(space.xxxxxl * 4 + space.sm).clip(MaterialTheme.shapes.medium)
-        .clickable(role = Role.Button, onClickLabel = "Open playlist ${item.title}", onClick = onClick)) {
-        HomeThumbnail(item.thumbnail, Modifier.fillMaxWidth().aspectRatio(1f))
-        Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = space.sm))
-        if (item.uploader.isNotBlank()) Text(item.uploader, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (item.streamCount > 0) Text("${item.streamCount} songs", style = MonoTextStyle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = space.xs))
-    }
-}
-
-private val ShelfStyle.playable get() = this != ShelfStyle.PLAYLISTS && this != ShelfStyle.ARTISTS
-
-/**
- * Song art at a size that stays sharp on big cards and never shows YouTube's black bars: YouTube Music's square art
- * asked for at 544 px, and video frames taken from the 16:9 HD thumbnail (cropped square by the card) instead of the
- * 4:3 one with bars.
- */
-internal fun musicArt(url: String?, pageUrl: String): String? {
-    val u = url ?: return null
-    if ("googleusercontent.com" in u || "ggpht.com" in u) return u.replace(Regex("""=w\d+-h\d+[^/?]*$|=s\d+[^/?]*$"""), "") + "=w544-h544-l90-rj"
-    // The video id from the page, or from the thumbnail's own address (".../vi/<id>/hqdefault.jpg").
-    val id = com.shslabs.shstube.core.common.Urls.youtubeVideoId(pageUrl) ?: Regex("""/vi(?:_webp)?/([\w-]{11})/""").find(u)?.groupValues?.get(1)
-    return if ("ytimg.com" in u && id != null) "https://i.ytimg.com/vi/$id/hq720.jpg" else u
-}
-
-/** Three rows per speed-dial column; row height grows with the system font size. */
-@Composable
-private fun SpeedDial(songs: List<MediaItem>, onPlay: (Int) -> Unit, onShuffle: () -> Unit) {
+private fun MusicTrackCard(track: MusicTrack, actions: HomeActions, modifier: Modifier = Modifier) {
     val space = MaterialTheme.spacing
     val cs = MaterialTheme.colorScheme
-    BoxWithConstraints {
-        val tile = minOf((maxWidth - space.lg * 2).coerceAtLeast(space.xxxxxl), space.xxxxxl * 5 + space.xl)
-        LazyRow(contentPadding = PaddingValues(horizontal = space.lg), horizontalArrangement = Arrangement.spacedBy(space.sm)) {
-            items((listOf(-1) + songs.indices).chunked(3), key = { it.first() }) { group ->
-                Column(Modifier.width(tile), verticalArrangement = Arrangement.spacedBy(space.sm)) {
-                    group.forEach { index ->
-                        if (index == -1) {
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = space.xxxxxl + space.lg)
-                                    .clip(MaterialTheme.shapes.medium).border(QtDepth.Border, cs.outline, MaterialTheme.shapes.medium)
-                                    .background(cs.surfaceContainerLow)
-                                    .clickable(role = Role.Button, onClickLabel = "Shuffle play", onClick = onShuffle)
-                                    .padding(horizontal = space.lg, vertical = space.sm), verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(QtIcons.Shuffle, null, tint = cs.onSurface, modifier = Modifier.size(space.xxl))
-                                Text("Shuffle play", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = space.md))
-                            }
-                        } else {
-                            val song = songs[index]
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = space.xxxxxl + space.lg)
-                                    .clip(MaterialTheme.shapes.medium).border(QtDepth.Border, cs.outline, MaterialTheme.shapes.medium)
-                                    .background(cs.surfaceContainerLow)
-                                    .clickable(role = Role.Button, onClickLabel = "Play ${song.title}", onClick = { onPlay(index) })
-                                    .padding(space.sm), verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                HomeThumbnail(song.thumbnail, Modifier.size(space.xxxxxl))
-                                Column(Modifier.weight(1f).padding(start = space.md)) {
-                                    Text(song.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(song.uploader, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    MusicHomeCard("Open track details for ${track.title}", { actions.openMusicTrack(track.key) }, modifier) {
+        MusicArtwork(track.artwork.firstOrNull()?.url, track.title, Modifier.fillMaxWidth().aspectRatio(1f))
+        Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.xs)) {
+            Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (track.credits.isNotEmpty()) Text(
+                track.credits.joinToString { it.name },
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text("${track.key.source.displayName} · ${track.playable.displayName}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Text("Playback and downloads unavailable in this update", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun ArtistCard(item: MediaItem, onClick: () -> Unit) {
+private fun MusicAlbumCard(album: MusicAlbum, actions: HomeActions, modifier: Modifier = Modifier) {
     val space = MaterialTheme.spacing
-    Column(Modifier.width(space.xxxxxl * 2 + space.lg).clip(MaterialTheme.shapes.medium)
-        .clickable(role = Role.Button, onClickLabel = "Open artist ${item.title}", onClick = onClick)) {
-        HomeThumbnail(item.thumbnail, Modifier.fillMaxWidth().aspectRatio(1f))
-        Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = space.sm))
+    MusicHomeCard("Open ${album.kind.displayName} details for ${album.title}", { actions.openMusicAlbum(album.key) }, modifier) {
+        MusicArtwork(album.artwork.firstOrNull()?.url, album.title, Modifier.fillMaxWidth().aspectRatio(1f))
+        Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.xs)) {
+            Text(album.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(album.kind.displayName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(album.key.source.displayName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
-/** Local music playlists and the existing create/import destination. */
+@Composable
+private fun MusicArtistCard(artist: MusicArtist, actions: HomeActions, modifier: Modifier = Modifier) {
+    val space = MaterialTheme.spacing
+    MusicHomeCard("Open artist details for ${artist.name}", { actions.openMusicArtist(artist.key) }, modifier) {
+        MusicArtwork(artist.artwork.firstOrNull()?.url, artist.name, Modifier.fillMaxWidth().aspectRatio(1f))
+        Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.xs)) {
+            Text(artist.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("${artist.key.source.displayName} artist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 @Composable
 private fun MyPlaylists(actions: HomeActions) {
-    val repo = org.koin.compose.koinInject<com.shslabs.shstube.core.data.LocalPlaylistRepository>()
-    val lists by remember(repo) { repo.playlists.map { list -> list.filter { it.isMusic } } }.collectAsStateWithLifecycle(emptyList())
+    val repo = koinInject<LocalPlaylistRepository>()
+    var localLoading by remember { mutableStateOf(true) }
+    var localError by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(0) }
+    val lists by remember(repo, retry) {
+        repo.playlists.map { entries -> entries.filter { it.isMusic }.also { localLoading = false } }
+            .onStart { localLoading = true; localError = false }
+            .catch { localLoading = false; localError = true; emit(emptyList()) }
+    }.collectAsStateWithLifecycle(emptyList())
     val space = MaterialTheme.spacing
     val cs = MaterialTheme.colorScheme
     val size = space.xxxxxl * 2 + space.xxl
     Column(Modifier.padding(top = space.lg)) {
         Row(Modifier.fillMaxWidth().padding(start = space.lg, end = space.sm, bottom = space.sm), verticalAlignment = Alignment.CenterVertically) {
-            Text("Your playlists", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            MusicTextAction("See all", "See all music playlists", { actions.openPlaylists(true) })
+            Text("Your playlists", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).semantics { heading() })
+            TextButton(shape = MaterialTheme.shapes.medium, onClick = { actions.openPlaylists(true) }, modifier = Modifier.heightIn(min = space.xxxxxl).semantics { contentDescription = "See all music playlists" }) { Text("See all") }
         }
+        if (localLoading) Text("Loading saved playlists", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodySmall)
+        if (localError) {
+            Text("Saved playlists could not be read from this device.", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodySmall, color = cs.error)
+            TextButton(shape = MaterialTheme.shapes.medium, onClick = { retry++ }, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Retry saved playlists") }
+        }
+        if (!localLoading && !localError && lists.isEmpty()) Text("No music playlists saved on this device.", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         LazyRow(contentPadding = PaddingValues(horizontal = space.lg), horizontalArrangement = Arrangement.spacedBy(space.lg)) {
             item(key = "new") {
                 Column(Modifier.width(size).clip(MaterialTheme.shapes.medium)
@@ -406,61 +327,34 @@ private fun MyPlaylists(actions: HomeActions) {
                         .background(cs.surfaceContainerLow), contentAlignment = Alignment.Center) {
                         Icon(QtIcons.Add, null, tint = cs.onSurface, modifier = Modifier.size(space.xxxl))
                     }
-                    Text(if (lists.isEmpty()) "New playlist" else "New / import", style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(top = space.sm))
+                    Text(if (lists.isEmpty()) "New playlist" else "New / import", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = space.sm))
                 }
             }
-            items(lists, key = { it.id }) { playlist ->
-                Column(Modifier.width(size).clip(MaterialTheme.shapes.medium)
-                    .clickable(role = Role.Button, onClickLabel = "Open music playlist ${playlist.name}", onClick = { actions.openLocalPlaylist(playlist.id) })) {
-                    Box(Modifier.size(size).clip(MaterialTheme.shapes.medium).border(QtDepth.Border, cs.outline, MaterialTheme.shapes.medium)
-                        .background(cs.surfaceContainerLow), contentAlignment = Alignment.Center) {
-                        val covers = playlist.covers
-                        when {
-                            covers.isEmpty() -> Icon(QtIcons.LibraryMusic, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(space.xxxl))
-                            covers.size < 4 -> coil3.compose.AsyncImage(musicArt(covers.first(), ""), null,
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            else -> Column(Modifier.fillMaxSize()) {
-                                for (row in 0..1) Row(Modifier.weight(1f)) {
-                                    for (column in 0..1) coil3.compose.AsyncImage(musicArt(covers[row * 2 + column], ""), null,
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxSize())
-                                }
-                            }
-                        }
-                    }
-                    Text(playlist.name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = space.sm))
-                    Text(if (playlist.count == 1) "1 song" else "${playlist.count} songs", style = MonoTextStyle, color = cs.onSurfaceVariant)
-                }
-            }
+            items(lists, key = { it.id }) { playlist -> MusicPlaylistCard(playlist, size, actions) }
         }
     }
 }
 
 @Composable
-private fun MusicTextAction(label: String, description: String, onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        modifier = Modifier.heightIn(min = MaterialTheme.spacing.xxxxxl).semantics { contentDescription = description },
-        shape = MaterialTheme.shapes.medium,
-        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-    ) { Text(label, style = MaterialTheme.typography.labelLarge) }
-}
-
-@Composable
-private fun MusicLoading() {
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        CircularProgressIndicator(color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(MaterialTheme.spacing.xxl))
-        Text("Loading music", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = MaterialTheme.spacing.md))
-    }
-}
-
-@Composable
-private fun MusicError(message: String, onRetry: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(MaterialTheme.spacing.xxl), verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        MusicTextAction("Try again", "Retry loading music", onRetry)
+private fun MusicPlaylistCard(playlist: LocalPlaylist, size: androidx.compose.ui.unit.Dp, actions: HomeActions) {
+    val space = MaterialTheme.spacing
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.width(size).clip(MaterialTheme.shapes.medium)
+        .clickable(role = Role.Button, onClickLabel = "Open music playlist ${playlist.name}", onClick = { actions.openMusicLocalPlaylist(playlist.id) })) {
+        Box(Modifier.size(size).clip(MaterialTheme.shapes.medium).border(QtDepth.Border, cs.outline, MaterialTheme.shapes.medium)
+            .background(cs.surfaceContainerLow), contentAlignment = Alignment.Center) {
+            val covers = playlist.covers
+            when {
+                covers.isEmpty() -> Icon(QtIcons.LibraryMusic, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(space.xxxl))
+                covers.size < 4 -> AsyncImage(covers.first(), null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else -> Column(Modifier.fillMaxSize()) {
+                    for (row in 0..1) Row(Modifier.weight(1f)) {
+                        for (column in 0..1) AsyncImage(covers[row * 2 + column], null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxSize())
+                    }
+                }
+            }
+        }
+        Text(playlist.name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = space.sm))
+        Text(if (playlist.count == 1) "1 song" else "${playlist.count} songs", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
     }
 }

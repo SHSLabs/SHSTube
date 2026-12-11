@@ -71,6 +71,9 @@ import com.shslabs.shstube.feature.browser.BrowserScreen
 import com.shslabs.shstube.feature.browser.HistoryScreen
 import com.shslabs.shstube.feature.browser.SitesScreen
 import com.shslabs.shstube.feature.home.HomeActions
+import com.shslabs.shstube.feature.home.music.MusicDetailsScreen
+import com.shslabs.shstube.feature.home.music.MusicLocalPlaylistScreen
+import com.shslabs.shstube.feature.search.music.MusicSearchScreen
 import com.shslabs.shstube.feature.gallery.AlbumScreen
 import com.shslabs.shstube.feature.gallery.GalleryScreen
 import com.shslabs.shstube.feature.gallery.ViewerScreen
@@ -259,10 +262,6 @@ fun AppNavHost(nav: NavHostController) {
                         downloadUrl = ::downloadUrl,
                         openItem = ::openItem,
                         openWatchHistory = { nav.navigate(com.shslabs.shstube.core.navigation.WatchHistoryRoute) },
-                        playMusic = { songs, index ->
-                            player.play(songs.map { com.shslabs.shstube.core.media.OnlineAudio.item(it.url, it.title, it.uploader, it.thumbnail) }, index, audioOnly = true)
-                            nav.navigate(PlayerRoute) { launchSingleTop = true }
-                        },
                         openChannel = { nav.navigate(ChannelRoute(it)) },
                         openHowTo = { nav.navigate(HowToRoute(it)) },
                         openSites = { nav.navigate(SitesRoute) },
@@ -277,6 +276,12 @@ fun AppNavHost(nav: NavHostController) {
                         openVault = { nav.navigate(VaultRoute) },
                         openBulk = { nav.navigate(BulkRoute()) },
                         openSubscriptions = { nav.navigate(SubscriptionsRoute) },
+                        openMusicSearch = { nav.navigate(MusicSearchRoute(it)) },
+                        openMusicSourceSearch = { nav.navigate(MusicSearchRoute(source = it.name)) },
+                        openMusicArtist = { nav.navigate(MusicArtistRoute(it.encoded())) },
+                        openMusicAlbum = { nav.navigate(MusicAlbumRoute(it.encoded())) },
+                        openMusicTrack = { nav.navigate(MusicTrackRoute(it.encoded())) },
+                        openMusicLocalPlaylist = { nav.navigate(MusicLocalPlaylistRoute(it)) },
                         openPlaylists = { music -> nav.navigate(LocalPlaylistsRoute(music)) },
                         openLocalPlaylist = { id -> nav.navigate(LocalPlaylistRoute(id)) },
                         openGallery = { nav.navigate(GalleryRoute) },
@@ -393,6 +398,50 @@ fun AppNavHost(nav: NavHostController) {
             composable<StorageCleanRoute> { StorageCleanScreen(nav::popBackStack) }
             composable<LargeFilesRoute> { LargeFilesScreen(nav::popBackStack) }
             composable<AppManagerRoute> { AppManagerScreen(nav::popBackStack) }
+            composable<MusicSearchRoute> { e ->
+                val route = e.toRoute<MusicSearchRoute>()
+                MusicSearchScreen(
+                    initial = route.initial, source = route.source, onBack = nav::popBackStack,
+                    onOpenTrack = { nav.navigate(MusicTrackRoute(it.encoded())) },
+                    onOpenAlbum = { nav.navigate(MusicAlbumRoute(it.encoded())) },
+                    onOpenArtist = { nav.navigate(MusicArtistRoute(it.encoded())) },
+                    modifier = Modifier.statusBarsPadding(),
+                )
+            }
+            composable<MusicArtistRoute> { e ->
+                MusicDetailsScreen(
+                    key = e.toRoute<MusicArtistRoute>().key, kind = "artist", onBack = nav::popBackStack,
+                    onOpenArtist = { nav.navigate(MusicArtistRoute(it.encoded())) },
+                    onOpenAlbum = { nav.navigate(MusicAlbumRoute(it.encoded())) },
+                    onOpenTrack = { nav.navigate(MusicTrackRoute(it.encoded())) },
+                    // Source/license links are browser reads, not extractor/download dispatch.
+                    onOpenSource = { nav.navigate(BrowserRoute(it)) }, modifier = Modifier.statusBarsPadding(),
+                )
+            }
+            composable<MusicAlbumRoute> { e ->
+                MusicDetailsScreen(
+                    key = e.toRoute<MusicAlbumRoute>().key, kind = "album", onBack = nav::popBackStack,
+                    onOpenArtist = { nav.navigate(MusicArtistRoute(it.encoded())) },
+                    onOpenAlbum = { nav.navigate(MusicAlbumRoute(it.encoded())) },
+                    onOpenTrack = { nav.navigate(MusicTrackRoute(it.encoded())) },
+                    onOpenSource = { nav.navigate(BrowserRoute(it)) }, modifier = Modifier.statusBarsPadding(),
+                )
+            }
+            composable<MusicTrackRoute> { e ->
+                MusicDetailsScreen(
+                    key = e.toRoute<MusicTrackRoute>().key, kind = "track", onBack = nav::popBackStack,
+                    onOpenArtist = { nav.navigate(MusicArtistRoute(it.encoded())) },
+                    onOpenAlbum = { nav.navigate(MusicAlbumRoute(it.encoded())) },
+                    onOpenTrack = { nav.navigate(MusicTrackRoute(it.encoded())) },
+                    onOpenSource = { nav.navigate(BrowserRoute(it)) }, modifier = Modifier.statusBarsPadding(),
+                )
+            }
+            composable<MusicLocalPlaylistRoute> { e ->
+                MusicLocalPlaylistScreen(
+                    id = e.toRoute<MusicLocalPlaylistRoute>().id, onBack = nav::popBackStack,
+                    onOpenTrack = { nav.navigate(MusicTrackRoute(it.encoded())) }, modifier = Modifier.statusBarsPadding(),
+                )
+            }
             composable<SearchRoute> { e ->
                 SearchScreen(
                     e.toRoute<SearchRoute>().initial,
@@ -432,8 +481,9 @@ fun AppNavHost(nav: NavHostController) {
                     onOpenJob = { id -> nav.navigate(BulkJobRoute(id)) { popUpTo<BulkRoute> { inclusive = false } } })
             }
             composable<LocalPlaylistsRoute> { e ->
-                com.shslabs.shstube.feature.video.LocalPlaylistsScreen(e.toRoute<LocalPlaylistsRoute>().music, nav::popBackStack,
-                    onOpen = { id -> nav.navigate(LocalPlaylistRoute(id)) })
+                val music = e.toRoute<LocalPlaylistsRoute>().music
+                com.shslabs.shstube.feature.video.LocalPlaylistsScreen(music, nav::popBackStack,
+                    onOpen = { id -> if (music) nav.navigate(MusicLocalPlaylistRoute(id)) else nav.navigate(LocalPlaylistRoute(id)) })
             }
             composable<LocalPlaylistRoute> { e ->
                 com.shslabs.shstube.feature.video.LocalPlaylistScreen(

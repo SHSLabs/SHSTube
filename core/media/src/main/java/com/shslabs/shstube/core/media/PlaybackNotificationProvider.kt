@@ -37,6 +37,9 @@ internal class PlaybackNotificationProvider(private val context: Context) : Medi
     private var blendedArtwork: Bitmap? = null
     private var artworkBackground = context.getColor(R.color.playback_canvas)
 
+    override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo =
+        delegate.getNotificationChannelInfo()
+
     override fun createNotification(
         mediaSession: MediaSession,
         mediaButtonPreferences: ImmutableList<CommandButton>,

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
@@ -55,6 +54,7 @@ import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.downloadsheet.DownloadSheetController
 import com.shslabs.shstube.core.model.MediaItem
+import com.shslabs.shstube.core.model.MusicKey
 import com.shslabs.shstube.core.ui.OnNearEnd
 import com.shslabs.shstube.core.ui.isMobilePlatform
 import com.shslabs.shstube.core.ui.readableWidth
@@ -74,8 +74,6 @@ class HomeActions(
     val openBrowser: (() -> Unit)? = null,
     /** YouTube watch history. */
     val openWatchHistory: () -> Unit = {},
-    /** Plays [songs] as music (audio, music player) starting at the given one. */
-    val playMusic: (songs: List<MediaItem>, index: Int) -> Unit = { s, i -> openItem(s[i]) },
     val openChannel: (String) -> Unit,
     val openHowTo: (String) -> Unit,
     val openSites: () -> Unit,
@@ -86,6 +84,12 @@ class HomeActions(
     val openPlaylists: (music: Boolean) -> Unit = {},
     val openLocalPlaylist: (Long) -> Unit = {},
     val openGallery: (() -> Unit)? = null,
+    val openMusicSearch: (String) -> Unit = {},
+    val openMusicSourceSearch: (com.shslabs.shstube.core.model.MusicSource) -> Unit = {},
+    val openMusicLocalPlaylist: (Long) -> Unit = {},
+    val openMusicArtist: (MusicKey) -> Unit = {},
+    val openMusicAlbum: (MusicKey) -> Unit = {},
+    val openMusicTrack: (MusicKey) -> Unit = {},
 )
 
 private val tabs = listOf("Search", "YouTube", "Music", "More")
@@ -131,7 +135,7 @@ fun HomeScreen(actions: HomeActions, modifier: Modifier = Modifier) {
                 1 -> YouTubeTab(actions, onDownload = sheet::open, feedChips = { FeedChips(vm) }) { top ->
                     FeedList(vm, actions, onDownload = sheet::open, top = top)
                 }
-                2 -> MusicHome(actions, onDownload = sheet::open)
+                2 -> MusicHome(actions)
                 else -> MoreTab(actions)
             }
         }
@@ -242,7 +246,7 @@ private fun DiscoverTab(vm: HomeViewModel, actions: HomeActions, onDownload: (Me
                 HomeToolRow("Watch history", "Pick up where you left off", QtIcons.History, actions.openWatchHistory)
             } else {
                 HomeToolRow("Paste any link", "1800+ sites: copy a video's link, paste it here", QtIcons.ContentPaste, actions.openSites)
-                HomeToolRow("Music to MP3", "Search the Music tab, pick MP3 or FLAC", QtIcons.LibraryMusic) { actions.openSearch("") }
+                HomeToolRow("Browse music catalogs", "Provider metadata, sources and rights", QtIcons.LibraryMusic) { actions.openMusicSearch("") }
             }
         }
     }

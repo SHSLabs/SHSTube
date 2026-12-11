@@ -12,6 +12,13 @@ import kotlinx.serialization.Serializable
 @Serializable data object TorrentsRoute
 @Serializable data class SearchRoute(val initial: String = "")
 @Serializable data class SearchResultsRoute(val query: String)
+/** Music provider discovery stays separate from generic extractor-backed search. */
+@Serializable data class MusicSearchRoute(val initial: String = "", val source: String = "")
+@Serializable data class MusicArtistRoute(val key: String)
+@Serializable data class MusicAlbumRoute(val key: String)
+@Serializable data class MusicTrackRoute(val key: String)
+/** Read-only B2 view; never flattens provider bindings into legacy extractor URLs. */
+@Serializable data class MusicLocalPlaylistRoute(val id: Long)
 /** [title] and [thumbnail]: what the tapped card showed, so the page can show them while it loads. */
 @Serializable data class VideoRoute(val url: String, val title: String? = null, val thumbnail: String? = null)
 @Serializable data class ChannelRoute(val url: String)
