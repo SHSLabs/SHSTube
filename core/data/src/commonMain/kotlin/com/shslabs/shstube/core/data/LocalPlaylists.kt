@@ -1,5 +1,8 @@
 package com.shslabs.shstube.core.data
 
+import com.shslabs.shstube.core.data.music.asMusicEntity
+import com.shslabs.shstube.core.data.music.asMusicTrack
+import com.shslabs.shstube.core.database.MusicDao
 import com.shslabs.shstube.core.database.LocalPlaylistDao
 import com.shslabs.shstube.core.database.LocalPlaylistEntity
 import com.shslabs.shstube.core.database.LocalPlaylistItemEntity
@@ -7,6 +10,8 @@ import com.shslabs.shstube.core.model.ItemKind
 import com.shslabs.shstube.core.model.LocalPlaylist
 import com.shslabs.shstube.core.model.LocalPlaylistEntry
 import com.shslabs.shstube.core.model.MediaItem
+import com.shslabs.shstube.core.model.MusicTrack
+import com.shslabs.shstube.core.model.MusicPlaylistEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -22,6 +27,9 @@ interface LocalPlaylistRepository {
     /** False when it was already in the playlist. */
     suspend fun add(id: Long, item: MediaItem): Boolean
     suspend fun remove(entryId: Long)
+    suspend fun addMusic(id: Long, track: MusicTrack): Boolean
+    fun musicEntries(id: Long): Flow<List<MusicPlaylistEntry>>
+    suspend fun reorder(id: Long, entryIds: List<Long>)
 
     /**
      * A new playlist with the videos/songs of a YouTube, YouTube Music or SoundCloud playlist (up to [limit]).
@@ -30,7 +38,7 @@ interface LocalPlaylistRepository {
     suspend fun import(url: String, isMusic: Boolean, limit: Int = 500): Long
 }
 
-internal class LocalPlaylistRepositoryImpl(private val dao: LocalPlaylistDao, private val media: MediaRepository) : LocalPlaylistRepository {
+internal class LocalPlaylistRepositoryImpl(private val dao: LocalPlaylistDao, private val media: MediaRepository, private val music: MusicDao) : LocalPlaylistRepository {
     override val playlists: Flow<List<LocalPlaylist>> = combine(dao.observePlaylists(), dao.observeAllItems()) { lists, items ->
         val byList = items.groupBy { it.playlistId }
         lists.map { it.asModel(byList[it.id].orEmpty()) }
@@ -48,16 +56,27 @@ internal class LocalPlaylistRepositoryImpl(private val dao: LocalPlaylistDao, pr
 
     override suspend fun rename(id: Long, name: String) { if (name.isNotBlank()) dao.rename(id, name.trim()) }
 
-    override suspend fun delete(id: Long) { dao.deleteItemsOf(id); dao.deletePlaylist(id) }
+    override suspend fun delete(id: Long) = dao.deleteAtomic(id)
 
-    override suspend fun add(id: Long, item: MediaItem): Boolean {
-        if (dao.contains(id, item.url) > 0) return false
-        dao.insertItem(LocalPlaylistItemEntity(
-            playlistId = id, position = dao.nextPosition(id), url = item.url, title = item.title, thumbnail = item.thumbnail,
-            uploader = item.uploader.ifBlank { null }, durationSec = item.durationSec, addedAt = System.currentTimeMillis(),
-        ))
-        return true
-    }
+    override suspend fun add(id: Long, item: MediaItem): Boolean = dao.addAtomic(LocalPlaylistItemEntity(
+        playlistId = id, position = 0, url = item.url, title = item.title, thumbnail = item.thumbnail,
+        uploader = item.uploader.ifBlank { null }, durationSec = item.durationSec, addedAt = System.currentTimeMillis(),
+    )) != null
+
+    override suspend fun addMusic(id: Long, track: MusicTrack): Boolean =
+        dao.addMusicAtomic(LocalPlaylistItemEntity(
+            playlistId = id, position = 0, url = track.sourcePage, title = track.title,
+            thumbnail = track.artwork.firstOrNull()?.url, uploader = track.credits.joinToString { it.name }.ifBlank { null },
+            durationSec = track.durationMs?.div(1000) ?: -1, addedAt = System.currentTimeMillis(),
+        ), track.asMusicEntity())
+
+    override fun musicEntries(id: Long): Flow<List<MusicPlaylistEntry>> =
+        combine(dao.musicBindings(id), music.observeTracks()) { bindings, tracks ->
+            val snapshots = tracks.associateBy { it.trackKey }
+            bindings.mapNotNull { b -> snapshots[b.trackKey]?.asMusicTrack()?.let { MusicPlaylistEntry(b.entryId, it) } }
+        }
+
+    override suspend fun reorder(id: Long, entryIds: List<Long>) = dao.reorderAtomic(id, entryIds)
 
     override suspend fun remove(entryId: Long) = dao.deleteItem(entryId)
 

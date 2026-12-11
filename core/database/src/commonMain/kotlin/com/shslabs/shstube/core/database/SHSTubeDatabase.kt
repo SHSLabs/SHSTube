@@ -11,10 +11,12 @@ import org.koin.dsl.module
         DownloadEntity::class, SiteEntity::class, HistoryEntity::class, BookmarkEntity::class, SearchQueryEntity::class,
         DeletedHistoryEntity::class, PlayHistoryEntity::class, SavedVideoEntity::class,
         BulkJobEntity::class, BulkItemEntity::class, LocalPlaylistEntity::class, LocalPlaylistItemEntity::class,
-        SubscriptionEntity::class,
+        SubscriptionEntity::class, MusicTrackEntity::class, MusicPlaylistBindingEntity::class,
+        MusicFavoriteEntity::class, MusicRecentPlayEntity::class, MusicDownloadLinkEntity::class,
+        MusicRecentSearchEntity::class, MusicCatalogCacheEntity::class, PlaybackQueueSnapshotEntity::class,
     ],
-    version = 10,
-    exportSchema = false,
+    version = 11,
+    exportSchema = true,
 )
 @ConstructedBy(SHSTubeDatabaseConstructor::class)
 abstract class SHSTubeDatabase : RoomDatabase() {
@@ -29,6 +31,7 @@ abstract class SHSTubeDatabase : RoomDatabase() {
     abstract fun bulkDao(): BulkDao
     abstract fun localPlaylistDao(): LocalPlaylistDao
     abstract fun subscriptionDao(): SubscriptionDao
+    abstract fun musicDao(): MusicDao
 }
 
 /** Room's generated constructor for each platform. */
@@ -46,6 +49,7 @@ val databaseModule = module {
     single { get<SHSTubeDatabase>().bulkDao() }
     single { get<SHSTubeDatabase>().localPlaylistDao() }
     single { get<SHSTubeDatabase>().subscriptionDao() }
+    single { get<SHSTubeDatabase>().musicDao() }
     single { get<SHSTubeDatabase>().siteDao() }
     single { get<SHSTubeDatabase>().historyDao() }
     single { get<SHSTubeDatabase>().bookmarkDao() }

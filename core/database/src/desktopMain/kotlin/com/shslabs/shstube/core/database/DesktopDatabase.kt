@@ -9,6 +9,7 @@ import java.io.File
 
 internal actual fun buildDatabase(scope: org.koin.core.scope.Scope): SHSTubeDatabase =
     Room.databaseBuilder<SHSTubeDatabase>(File(DesktopDirs.data, "quicktube.db").absolutePath)
+        .addMigrations(MIGRATION_10_11)
         .setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
         .fallbackToDestructiveMigrationOnDowngrade(true)

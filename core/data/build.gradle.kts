@@ -12,6 +12,7 @@ kotlin {
         implementation(projects.core.datastore)
         implementation(projects.core.extractor)
         implementation(libs.kotlinx.serialization.json)
+        implementation(libs.okhttp)
     }
     sourceSets.androidMain.dependencies {
         implementation(libs.okhttp)
@@ -20,7 +21,18 @@ kotlin {
     sourceSets.desktopMain.dependencies {
         implementation(libs.okhttp)
     }
-    sourceSets.getByName("androidHostTest").dependencies {
-        implementation(libs.junit)
+    sourceSets.desktopTest.dependencies {
+        implementation(projects.core.database)
+        implementation(libs.androidx.sqlite.bundled)
+    }
+    sourceSets.getByName("androidHostTest").apply {
+        kotlin.srcDir("src/desktopTest/kotlin/com/shslabs/shstube/core/data/music")
+        kotlin.include("MusicIdentityTest.kt", "MusicProviderTest.kt", "MusicSchedulerTest.kt", "MusicCacheTest.kt")
+        resources.srcDir("src/desktopTest/resources")
+        dependencies {
+            implementation(libs.junit)
+            implementation(projects.core.database)
+            implementation(libs.androidx.sqlite.bundled)
+        }
     }
 }

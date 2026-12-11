@@ -1,0 +1,1 @@
+{"images":[{"front":true,"back":false,"approved":true,"image":"https://archive.org/original.jpg","thumbnails":{"250":"https://archive.org/front-250.jpg","large":"https://archive.org/front-large.jpg"}},{"front":false,"back":true,"approved":true,"thumbnails":{"250":"https://archive.org/back.jpg"}},{"front":true,"thumbnails":{"250":"file:///private/cover.jpg"}}]}

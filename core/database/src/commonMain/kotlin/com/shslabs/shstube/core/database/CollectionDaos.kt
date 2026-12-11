@@ -89,6 +89,74 @@ interface LocalPlaylistDao {
 
     @Query("SELECT COUNT(*) FROM local_playlist_items WHERE playlistId = :id AND url = :url")
     suspend fun contains(id: Long, url: String): Int
+
+    @Query("SELECT * FROM local_playlists WHERE id = :id")
+    suspend fun getPlaylist(id: Long): LocalPlaylistEntity?
+
+    @Query("SELECT b.* FROM music_playlist_bindings b JOIN local_playlist_items i ON i.id = b.entryId WHERE i.playlistId = :id ORDER BY i.position")
+    fun musicBindings(id: Long): Flow<List<MusicPlaylistBindingEntity>>
+
+    @Query("SELECT * FROM music_playlist_bindings")
+    suspend fun allMusicBindings(): List<MusicPlaylistBindingEntity>
+
+    @Query("SELECT i.id FROM local_playlist_items i LEFT JOIN music_playlist_bindings b ON b.entryId = i.id WHERE i.playlistId = :id AND (i.url = :url OR b.trackKey = :key) LIMIT 1")
+    suspend fun existingMusicEntry(id: Long, url: String, key: String): Long?
+
+    @Query("SELECT trackKey FROM music_playlist_bindings WHERE entryId = :entryId")
+    suspend fun boundKey(entryId: Long): String?
+
+    @androidx.room.Upsert suspend fun saveMusicTrack(track: MusicTrackEntity)
+    @Insert suspend fun bindMusic(binding: MusicPlaylistBindingEntity)
+
+    /** All callers, including backup and legacy saves, use the same database transaction boundary. */
+    @androidx.room.Transaction
+    suspend fun addAtomic(item: LocalPlaylistItemEntity): Long? {
+        requireNotNull(getPlaylist(item.playlistId)) { "Playlist no longer exists" }
+        if (contains(item.playlistId, item.url) > 0) return null
+        return insertItem(item.copy(position = nextPosition(item.playlistId)))
+    }
+
+    @androidx.room.Transaction
+    suspend fun addMusicAtomic(item: LocalPlaylistItemEntity, track: MusicTrackEntity): Boolean {
+        val playlist = requireNotNull(getPlaylist(item.playlistId)) { "Playlist no longer exists" }
+        require(playlist.isMusic) { "Provider music requires a music playlist" }
+        val existing = existingMusicEntry(item.playlistId, item.url, track.trackKey)
+        if (existing != null) return false
+        saveMusicTrack(track)
+        val entry = insertItem(item.copy(position = nextPosition(item.playlistId)))
+        bindMusic(MusicPlaylistBindingEntity(entry, track.trackKey))
+        return true
+    }
+
+    /** The portable entry ID is mapped explicitly to the newly inserted/existing local entry. */
+    @androidx.room.Transaction
+    suspend fun restoreMusicAtomic(item: LocalPlaylistItemEntity, track: MusicTrackEntity): Long {
+        require(requireNotNull(getPlaylist(item.playlistId)).isMusic)
+        saveMusicTrack(track)
+        val existing = existingMusicEntry(item.playlistId, item.url, track.trackKey)
+        if (existing != null) {
+            val bound = boundKey(existing)
+            require(bound == null || bound == track.trackKey) { "Conflicting provider binding" }
+            if (bound == null) bindMusic(MusicPlaylistBindingEntity(existing, track.trackKey))
+            return existing
+        }
+        val entry = insertItem(item.copy(position = nextPosition(item.playlistId)))
+        bindMusic(MusicPlaylistBindingEntity(entry, track.trackKey))
+        return entry
+    }
+
+    @Query("UPDATE local_playlist_items SET position = :position WHERE id = :entryId AND playlistId = :playlistId")
+    suspend fun setPosition(playlistId: Long, entryId: Long, position: Int)
+
+    @androidx.room.Transaction
+    suspend fun reorderAtomic(playlistId: Long, entryIds: List<Long>) {
+        val current = items(playlistId).map { it.id }
+        require(entryIds.size == entryIds.toSet().size && entryIds.toSet() == current.toSet())
+        entryIds.forEachIndexed { position, entryId -> setPosition(playlistId, entryId, position) }
+    }
+
+    @androidx.room.Transaction
+    suspend fun deleteAtomic(id: Long) { deleteItemsOf(id); deletePlaylist(id) }
 }
 
 @Dao

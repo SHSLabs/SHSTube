@@ -1,5 +1,9 @@
 package com.shslabs.shstube.core.data
 
+import com.shslabs.shstube.core.data.music.asMusicEntity
+import com.shslabs.shstube.core.data.music.asMusicTrack
+import com.shslabs.shstube.core.database.MusicDao
+import com.shslabs.shstube.core.model.MusicTrack
 import com.shslabs.shstube.core.database.BookmarkDao
 import com.shslabs.shstube.core.database.BookmarkEntity
 import com.shslabs.shstube.core.database.LocalPlaylistDao
@@ -40,11 +44,15 @@ data class BackupFile(
     val sites: List<SiteRow> = emptyList(),
     val searches: List<SearchRow> = emptyList(),
     val settings: Map<String, String> = emptyMap(),
+    val musicVersion: Int = 1,
+    val musicTracks: List<MusicTrack> = emptyList(),
+    val musicFavorites: List<MusicFavoriteRow> = emptyList(),
 ) {
+    @Serializable data class MusicFavoriteRow(val trackKey: String, val favoritedAt: Long)
     @Serializable data class HistoryRow(val key: String, val title: String, val positionMs: Long, val durationMs: Long, val openedAt: Long, val thumbnail: String? = null, val uploader: String? = null)
     @Serializable data class SavedRow(val url: String, val title: String, val thumbnail: String? = null, val uploader: String = "", val durationSec: Long = -1, val savedAt: Long = 0)
     @Serializable data class PlaylistRow(val name: String, val isMusic: Boolean, val createdAt: Long, val source: String? = null, val items: List<PlaylistItemRow> = emptyList())
-    @Serializable data class PlaylistItemRow(val url: String, val title: String, val thumbnail: String? = null, val uploader: String? = null, val durationSec: Long = -1)
+    @Serializable data class PlaylistItemRow(val url: String, val title: String, val thumbnail: String? = null, val uploader: String? = null, val durationSec: Long = -1, val entryId: Long? = null, val musicTrackKey: String? = null)
     @Serializable data class SubscriptionRow(val url: String, val name: String, val avatar: String? = null, val subscribedAt: Long = 0)
     @Serializable data class BookmarkRow(val title: String, val url: String, val createdAt: Long = 0)
     @Serializable data class SiteRow(val name: String, val url: String)
@@ -111,16 +119,18 @@ class BackupManager(
     private val sites: SiteDao,
     private val searches: SearchHistoryDao,
     private val settings: SettingsRepository,
+    private val music: MusicDao,
 ) {
     suspend fun export(): String {
         val items = playlists.observeAllItems().first().groupBy { it.playlistId }
+        val bindings = playlists.allMusicBindings().associateBy { it.entryId }
         return BackupFile.encode(BackupFile(
             createdAt = System.currentTimeMillis(),
             history = history.all().map { BackupFile.HistoryRow(it.itemKey, it.title, it.positionMs, it.durationMs, it.openedAt, it.thumbnail, it.uploader) },
             watchLater = saved.observe().first().map { BackupFile.SavedRow(it.url, it.title, it.thumbnail, it.uploader, it.durationSec, it.savedAt) },
             playlists = playlists.observePlaylists().first().map { p ->
                 BackupFile.PlaylistRow(p.name, p.isMusic, p.createdAt, p.source, items[p.id].orEmpty().map {
-                    BackupFile.PlaylistItemRow(it.url, it.title, it.thumbnail, it.uploader, it.durationSec)
+                    BackupFile.PlaylistItemRow(it.url, it.title, it.thumbnail, it.uploader, it.durationSec, it.id, bindings[it.id]?.trackKey)
                 })
             },
             subscriptions = subscriptions.all().map { BackupFile.SubscriptionRow(it.url, it.name, it.avatar, it.subscribedAt) },
@@ -128,12 +138,24 @@ class BackupManager(
             sites = sites.observe().first().filter { !it.builtIn }.map { BackupFile.SiteRow(it.name, it.url) },
             searches = searches.observe().first().map { BackupFile.SearchRow(it.query, it.searchedAt) },
             settings = BackupFile.settingsOf(settings.current()),
+            musicTracks = music.portableTracks().map { it.asMusicTrack() },
+            musicFavorites = music.favoriteRows().map { BackupFile.MusicFavoriteRow(it.trackKey, it.favoritedAt) },
         ))
     }
 
     /** Adds the backup's contents; returns what it held. */
     suspend fun import(text: String): BackupFile {
         val b = BackupFile.decode(text)
+        require(b.musicVersion == 1) { "Unsupported music backup version" }
+        val musicTracks = b.musicTracks.associateBy { it.key.encoded() }
+        require(musicTracks.size == b.musicTracks.size) { "Duplicate music backup snapshot" }
+        require(b.musicTracks.all { it.schemaVersion == 1 }) { "Unsupported music snapshot version" }
+        require(b.musicFavorites.all { it.trackKey in musicTracks }) { "Missing music favorite snapshot" }
+        b.playlists.forEach { p -> p.items.forEach { item -> item.musicTrackKey?.let { key ->
+            require(p.isMusic && musicTracks[key]?.sourcePage == item.url) { "Invalid music backup binding" }
+        } } }
+        b.musicTracks.forEach { music.upsertTrack(it.asMusicEntity()) }
+        val restoredEntryIds = mutableMapOf<Long, Long>()
         b.history.forEach { history.upsert(PlayHistoryEntity(it.key, it.title, it.positionMs, it.durationMs, it.openedAt, it.thumbnail, it.uploader)) }
         b.watchLater.forEach { saved.upsert(SavedVideoEntity(it.url, it.title, it.thumbnail, it.uploader, it.durationSec, it.savedAt)) }
         val existing = playlists.observePlaylists().first()
@@ -142,11 +164,22 @@ class BackupManager(
             val id = existing.firstOrNull { it.name == p.name && it.isMusic == p.isMusic }?.id
                 ?: playlists.insertPlaylist(LocalPlaylistEntity(name = p.name, isMusic = p.isMusic, createdAt = p.createdAt, source = p.source))
             p.items.forEach { i ->
-                if (playlists.contains(id, i.url) == 0) playlists.insertItem(LocalPlaylistItemEntity(
-                    playlistId = id, position = playlists.nextPosition(id), url = i.url, title = i.title, thumbnail = i.thumbnail,
+                val item = LocalPlaylistItemEntity(
+                    playlistId = id, position = 0, url = i.url, title = i.title, thumbnail = i.thumbnail,
                     uploader = i.uploader, durationSec = i.durationSec, addedAt = System.currentTimeMillis(),
-                ))
+                )
+                val track = i.musicTrackKey?.let { requireNotNull(musicTracks[it]) { "Missing music backup snapshot" } }
+                val newId = if (track != null) {
+                    require(item.url == track.sourcePage) { "Music binding source mismatch" }
+                    playlists.restoreMusicAtomic(item, track.asMusicEntity())
+                } else playlists.addAtomic(item) ?: playlists.items(id).first { it.url == item.url }.id
+                i.entryId?.let { oldId ->
+                    require(restoredEntryIds.put(oldId, newId).let { previous -> previous == null || previous == newId }) { "Duplicate music backup entry ID" }
+                }
             }
+        }
+        b.musicFavorites.forEach { favorite ->
+            musicTracks[favorite.trackKey]?.let { music.setFavorite(it.asMusicEntity(), true, favorite.favoritedAt) }
         }
         b.subscriptions.forEach { subscriptions.upsert(SubscriptionEntity(it.url, it.name, it.avatar, it.subscribedAt)) }
         b.bookmarks.forEach { if (!bookmarks.observeIsSaved(it.url).first()) bookmarks.insert(BookmarkEntity(title = it.title, url = it.url, createdAt = it.createdAt)) }
