@@ -6,6 +6,9 @@ import com.shslabs.shstube.core.database.MusicDao
 import com.shslabs.shstube.core.model.*
 import kotlinx.serialization.encodeToString
 
+// Entry counts alone can retain hundreds of megabytes of provider JSON on low-memory devices.
+internal const val MUSIC_MEMORY_PAYLOAD_LIMIT = 128 * 1024
+
 internal data class MusicCachedPayload(val body: String, val fetchedAt: Long, val stale: Boolean, val etag: String? = null, val lastModified: String? = null)
 internal interface MusicCacheStore {
     suspend fun read(source: MusicSource, key: String): MusicCatalogCacheEntity?
@@ -28,7 +31,7 @@ internal class MusicCatalogCache(private val store: MusicCacheStore, private val
         require(ttlMs >= 0)
         suspend fun read(force: Boolean) = memory.get("${source.name}:$key", forceRefresh = force,
             ttlMillis = { result ->
-                if (result is MusicResult.Success && !result.value.stale)
+                if (result is MusicResult.Success && !result.value.stale && result.value.body.length <= MUSIC_MEMORY_PAYLOAD_LIMIT)
                     (musicDeadline(result.value.fetchedAt, ttlMs) - clock.nowMs()).coerceAtLeast(0) else 0
             }) {
             val old = store.read(source, key)?.takeIf { it.schemaVersion == 1 }
@@ -36,8 +39,9 @@ internal class MusicCatalogCache(private val store: MusicCacheStore, private val
             when (val result = load(old?.etag, old?.lastModified)) {
                 is MusicResult.Success -> {
                     val value = result.value
-                    if (!value.stale) store.write(MusicCatalogCacheEntity(source.name, key, value.body, 1, value.fetchedAt,
-                        musicDeadline(value.fetchedAt, ttlMs), value.etag, value.lastModified))
+                    if (!value.stale && value.body.length <= MUSIC_MEMORY_PAYLOAD_LIMIT) store.write(MusicCatalogCacheEntity(source.name, key, value.body, 1,
+                        value.fetchedAt, musicDeadline(value.fetchedAt, ttlMs), value.etag, value.lastModified))
+                    else if (!value.stale) store.remove(source, key)
                     result
                 }
                 is MusicResult.Failure -> {
@@ -92,10 +96,10 @@ internal class CachedMusicHttpTransport(
                     source == MusicSource.ARCHIVE -> 10 * 60_000L
                     else -> 12 * 3_600_000L
                 }
-                store.write(MusicCatalogCacheEntity(source.name, url, musicJson.encodeToString(StoredHttp(fresh.code, fresh.body)), 1,
-                    clock.nowMs(), musicDeadline(clock.nowMs(), ttl),
-                    response.header("ETag") ?: old?.etag?.takeIf { response.code == 304 },
+                if (fresh.body.length <= MUSIC_MEMORY_PAYLOAD_LIMIT) store.write(MusicCatalogCacheEntity(source.name, url, musicJson.encodeToString(StoredHttp(fresh.code, fresh.body)), 1,
+                    clock.nowMs(), musicDeadline(clock.nowMs(), ttl), response.header("ETag") ?: old?.etag?.takeIf { response.code == 304 },
                     response.header("Last-Modified") ?: old?.lastModified?.takeIf { response.code == 304 }))
+                else store.remove(source, url)
             } else if (fresh.code in setOf(401, 403, 410, 451)) store.remove(source, url)
             fresh
         }

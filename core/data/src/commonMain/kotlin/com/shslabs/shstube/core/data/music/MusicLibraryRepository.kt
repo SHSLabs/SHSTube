@@ -2,9 +2,11 @@ package com.shslabs.shstube.core.data.music
 
 import com.shslabs.shstube.core.model.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 interface MusicLibraryRepository {
     val favorites: Flow<List<MusicTrack>>
+    fun isFavorite(key: MusicKey): Flow<Boolean> = favorites.map { tracks -> tracks.any { it.key == key } }
     val recentPlays: Flow<List<MusicRecentPlay>>
     val recentSearches: Flow<List<MusicRecentSearch>>
     fun playlistEntries(playlistId: Long): Flow<List<MusicPlaylistEntry>>

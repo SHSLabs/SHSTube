@@ -234,6 +234,50 @@ class MusicDownloadCoordinatorTest {
         }
     }
 
+    @Test fun usedIntentCannotCreateAnotherTaskAfterPermanentDeletion() = runBlocking {
+        Fixture().use { f ->
+            val taskId = f.coordinator.enqueue(track)
+            val original = f.downloads.get(taskId)!!
+            val link = f.music.downloadLink(taskId)!!
+            f.downloads.delete(listOf(taskId))
+            assertNull(f.music.intentById(link.id)?.downloadId)
+            assertTrue(f.music.pendingIntents().isEmpty())
+            try {
+                f.gate.validate(DownloadRequest(title = track.title, url = original.url, ext = "mp3", mimeType = "audio/mpeg",
+                    pageUrl = track.sourcePage, headers = mapOf(MUSIC_INTENT_HEADER to link.id.toString())))
+                fail("A consumed intent must not be reused")
+            } catch (_: IOException) { }
+            f.coordinator.enqueue(track)
+            assertEquals(2, f.enqueueCalls)
+        }
+    }
+
+    @Test fun mismatchedTaskMarkerCannotChangeTheDurableRecordingLink() = runBlocking {
+        Fixture().use { f ->
+            val id = f.coordinator.enqueue(track)
+            val original = f.downloads.get(id)!!
+            try { f.gate.refresh(original.copy(headers = "{\"X-SHS-Music-Intent\":\"999\"}")); fail("Mismatched marker") }
+            catch (_: IOException) { }
+            assertEquals(key.encoded(), f.music.downloadLink(id)?.trackKey)
+        }
+    }
+
+    @Test fun replayedInsertBeforeAttachMarkerCannotCreateADuplicateTask() = runBlocking {
+        Fixture().use { f ->
+            val intent = f.library.beginDownload(MusicDownloadIntent(intentKey = "replay", trackKey = key, providerFileId = "a.mp3",
+                requestedAt = 1, evidence = evidence, sourcePage = track.sourcePage))
+            f.downloads.insert(f.task().copy(headers = "{\"X-SHS-Music-Intent\":\"${intent.id}\"}"))
+            try {
+                f.gate.validate(DownloadRequest(title = track.title, url = track.sourcePage, ext = "mp3", mimeType = "audio/mpeg",
+                    headers = mapOf(MUSIC_INTENT_HEADER to intent.id.toString())))
+                fail("An inserted task already owns this marker")
+            } catch (_: IOException) { }
+            f.gate.reconcile()
+            assertNotNull(f.music.intentById(intent.id)?.downloadId)
+            assertEquals(0, f.enqueueCalls)
+        }
+    }
+
     @Test fun missingIntentFailsClosedAndBulkReportsDenialsWithoutSwallowingCancellation() = runBlocking {
         Fixture().use { f ->
             try { f.gate.refresh(f.task().copy(headers = "{\"X-SHS-Music-Intent\":\"999\"}")); fail("Missing intent") } catch (_: IOException) { }

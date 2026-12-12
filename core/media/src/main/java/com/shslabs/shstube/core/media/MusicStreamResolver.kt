@@ -8,7 +8,6 @@ import androidx.media3.datasource.TransferListener
 import com.shslabs.shstube.core.data.music.*
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
 
 /** Each open owns one fresh logical resolution and one response/permit, including seek and retry. */
 @UnstableApi
@@ -20,11 +19,10 @@ internal class MusicStreamResolver(
     private val localFactory: DataSource.Factory,
 ) : DataSource {
     private var local: DataSource? = null
-    private val clients = mutableMapOf<com.shslabs.shstube.core.model.MusicSource, OkHttpClient>()
     private val session = MusicStreamSession(
         resolve = { resolveMusicPlaybackStream(repository, it) },
         acquire = scheduler::acquireMedia,
-        calls = { source -> clients.getOrPut(source) { transport.client(OkHttpClient(), source) } },
+        calls = transport::client,
     )
     private val listeners = mutableListOf<TransferListener>()
     override fun addTransferListener(transferListener: TransferListener) {

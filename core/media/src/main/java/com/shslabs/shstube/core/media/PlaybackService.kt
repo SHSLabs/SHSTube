@@ -227,7 +227,10 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         notificationHandler.removeCallbacksAndMessages(null)
-        exo?.removeListener(notificationListener)
+        exo?.let { player ->
+            org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java).serviceClosing(player)
+            player.removeListener(notificationListener)
+        }
         exo = null
         preloader?.release()
         preloader = null

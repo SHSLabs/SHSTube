@@ -93,9 +93,6 @@ interface LocalPlaylistDao {
     @Query("SELECT * FROM local_playlists WHERE id = :id")
     suspend fun getPlaylist(id: Long): LocalPlaylistEntity?
 
-    @Query("SELECT b.* FROM music_playlist_bindings b JOIN local_playlist_items i ON i.id = b.entryId WHERE i.playlistId = :id ORDER BY i.position")
-    fun musicBindings(id: Long): Flow<List<MusicPlaylistBindingEntity>>
-
     @Query("SELECT * FROM music_playlist_bindings")
     suspend fun allMusicBindings(): List<MusicPlaylistBindingEntity>
 

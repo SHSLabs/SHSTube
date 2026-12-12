@@ -5,11 +5,13 @@ import com.shslabs.shstube.core.model.*
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.flowOn
 
 internal class MusicRepositoryImpl(
     providers: List<MusicProvider>, private val cache: MusicCatalogCache, private val dao: MusicDao,
@@ -50,8 +52,8 @@ internal class MusicRepositoryImpl(
                 emitState()
             }
         } }.awaitAll()
-    }
-    override suspend fun home(context: MusicContext): List<MusicResult<List<MusicSection>>> = coroutineScope {
+    }.flowOn(Dispatchers.Default)
+    override suspend fun home(context: MusicContext): List<MusicResult<List<MusicSection>>> = withContext(Dispatchers.Default) {
         providers.values.sortedBy { it.source.name }.map { provider -> async {
             val key = "home:" + context.collections.sorted().joinToString(",")
             when (val cached = cache.get(provider.source, key, 15 * 60_000) { _, _ ->
@@ -68,17 +70,23 @@ internal class MusicRepositoryImpl(
             }
         } }.awaitAll()
     }
-    override suspend fun track(key: MusicKey, refresh: Boolean): MusicResult<MusicTrack> {
-        if (key.source !in providers && key.source != MusicSource.MUSICBRAINZ) return unsupported()
+    override suspend fun savedTrack(key: MusicKey): MusicTrack? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        dao.track(key.encoded())?.let { row ->
+            try { row.asMusicTrack() } catch (_: IllegalArgumentException) { null }
+        }
+    }
+    override suspend fun track(key: MusicKey, refresh: Boolean): MusicResult<MusicTrack> = withContext(Dispatchers.Default) {
+        if (key.source !in providers && key.source != MusicSource.MUSICBRAINZ) return@withContext unsupported()
         val snapshot = dao.track(key.encoded())?.let { row -> runCatching { row.asMusicTrack() }.getOrNull()?.let { row to it } }
         if (!refresh && snapshot != null && clock.nowMs() - snapshot.first.refreshedAt in 0L until 600_000L)
-            return MusicResult.Success(snapshot.second, fetchedAt = snapshot.first.refreshedAt)
+            return@withContext MusicResult.Success(snapshot.second, fetchedAt = snapshot.first.refreshedAt)
         val provider = providers[key.source]
         val result = if (key.source == MusicSource.MUSICBRAINZ && key.file == null) metadata.recording(key.id)
-            else provider?.track(key) ?: return unsupported()
-        return when (result) {
+            else if (refresh) provider?.refreshTrack(key) ?: return@withContext unsupported()
+            else provider?.track(key) ?: return@withContext unsupported()
+        when (result) {
             is MusicResult.Success -> {
-                if (result.value.key != key) return MusicResult.Failure(MusicError(MusicErrorKind.MALFORMED, "Source returned a different music identity"))
+                if (result.value.key != key) return@withContext MusicResult.Failure(MusicError(MusicErrorKind.MALFORMED, "Source returned a different music identity"))
                 val current = result.value.copy(refreshedAt = clock.nowMs())
                 dao.upsertTrack(current.asMusicEntity())
                 MusicResult.Success(current, result.stale, clock.nowMs())
@@ -97,35 +105,40 @@ internal class MusicRepositoryImpl(
     }
     private suspend inline fun <reified T> cachedValue(
         source: MusicSource, key: String, ttl: Long, crossinline load: suspend () -> MusicResult<T>,
-    ): MusicResult<T> = when (val result = cache.get(source, key, ttl) { _, _ ->
-        when (val value = load()) {
-            is MusicResult.Success -> MusicResult.Success(MusicCachedPayload(musicJson.encodeToString(value.value), clock.nowMs(), value.stale))
-            is MusicResult.Failure -> value
-        }
-    }) {
-        is MusicResult.Failure -> result
-        is MusicResult.Success -> when (val decoded = musicResult { musicJson.decodeFromString<T>(result.value.body) }) {
-            is MusicResult.Failure -> decoded
-            is MusicResult.Success -> MusicResult.Success(decoded.value, result.value.stale, result.value.fetchedAt)
+    ): MusicResult<T> = withContext(Dispatchers.Default) {
+        when (val result = cache.get(source, key, ttl) { _, _ ->
+            when (val value = load()) {
+                is MusicResult.Success -> MusicResult.Success(MusicCachedPayload(musicJson.encodeToString(value.value), clock.nowMs(), value.stale))
+                is MusicResult.Failure -> value
+            }
+        }) {
+            is MusicResult.Failure -> result
+            is MusicResult.Success -> when (val decoded = musicResult { musicJson.decodeFromString<T>(result.value.body) }) {
+                is MusicResult.Failure -> decoded
+                is MusicResult.Success -> MusicResult.Success(decoded.value, result.value.stale, result.value.fetchedAt)
+            }
         }
     }
-    override suspend fun resolveStreams(key: MusicKey): MusicResult<List<MusicStream>> = providers[key.source]?.resolveStreams(key) ?: unsupported()
-    override suspend fun downloadAvailability(key: MusicKey): MusicDownloadAvailability = providers[key.source]?.downloadAvailability(key)
-        ?: MusicDownloadAvailability.Unsupported("This source supplies metadata, not audio")
-    override suspend fun enrich(track: MusicTrack): MusicResult<MusicTrack> {
-        val recordingId = track.externalIds.recordingMbid ?: return MusicResult.Success(track)
+    override suspend fun resolveStreams(key: MusicKey): MusicResult<List<MusicStream>> = withContext(Dispatchers.Default) {
+        providers[key.source]?.resolveStreams(key) ?: unsupported()
+    }
+    override suspend fun downloadAvailability(key: MusicKey): MusicDownloadAvailability = withContext(Dispatchers.Default) {
+        providers[key.source]?.downloadAvailability(key) ?: MusicDownloadAvailability.Unsupported("This source supplies metadata, not audio")
+    }
+    override suspend fun enrich(track: MusicTrack): MusicResult<MusicTrack> = withContext(Dispatchers.Default) {
+        val recordingId = track.externalIds.recordingMbid ?: return@withContext MusicResult.Success(track)
         val recording = metadata.recording(recordingId)
-        if (recording !is MusicResult.Success || !strongRecordingMatch(track, recording.value)) return MusicResult.Success(track)
+        if (recording !is MusicResult.Success || !strongRecordingMatch(track, recording.value)) return@withContext MusicResult.Success(track)
         val art = if (track.artwork.isEmpty()) track.externalIds.releaseMbid?.let { id -> artwork.releaseArtwork(id) } else null
         val enriched = track.copy(facets = (track.facets + recording.value.facets).distinct(),
             artwork = if (art is MusicResult.Success) art.value else track.artwork)
         dao.upsertTrack(enriched.asMusicEntity())
-        return MusicResult.Success(enriched)
+        MusicResult.Success(enriched)
     }
     private suspend fun cachedPage(source: MusicSource, key: String, ttl: Long, load: suspend () -> MusicResult<MusicPage>): MusicResult<MusicPage> =
         when (val result = cache.get(source, key, ttl) { _, _ -> when (val page = load()) {
             is MusicResult.Success -> {
-                page.value.tracks.forEach { dao.upsertTrack(it.asMusicEntity()) }
+                page.value.tracks.take(30).forEach { dao.upsertTrack(it.asMusicEntity()) }
                 MusicResult.Success(MusicCachedPayload(musicJson.encodeToString(page.value), clock.nowMs(), false))
             }
             is MusicResult.Failure -> page

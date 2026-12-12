@@ -11,7 +11,9 @@ object MusicPlayback {
     private const val SCHEME = "shsmusic"
     fun uri(key: MusicKey) = "$SCHEME://track?key=${Uri.encode(key.encoded())}"
     fun key(uri: Uri): MusicKey? = if (uri.scheme != SCHEME) null else runCatching {
-        require(uri.host == "track" && uri.queryParameterNames == setOf("key") && uri.fragment == null && uri.userInfo == null)
+        require(uri.host == "track" && uri.port == -1 && uri.path.orEmpty().isEmpty() &&
+            uri.queryParameterNames == setOf("key") && uri.getQueryParameters("key").size == 1 &&
+            uri.fragment == null && uri.userInfo == null)
         MusicKey.decode(requireNotNull(uri.getQueryParameter("key")))
     }.getOrNull()
     fun item(track: MusicTrack, occurrence: String = UUID.randomUUID().toString()) = PlayItem(

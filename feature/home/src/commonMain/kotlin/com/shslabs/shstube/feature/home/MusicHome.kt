@@ -105,7 +105,7 @@ class MusicViewModel(private val music: MusicRepository) : ViewModel() {
                 throw cancelled
             } catch (error: Exception) {
                 val kind = if (error is java.io.IOException) MusicErrorKind.OFFLINE else MusicErrorKind.TEMPORARY
-                listOf(MusicResult.Failure(MusicError(kind, error.message ?: "Provider sections could not be loaded")))
+                listOf(MusicResult.Failure(MusicError(kind, "Provider sections could not be loaded")))
             }
             val successes = results.filterIsInstance<MusicResult.Success<List<MusicSection>>>()
             val failures = results.filterIsInstance<MusicResult.Failure>().map { it.error }

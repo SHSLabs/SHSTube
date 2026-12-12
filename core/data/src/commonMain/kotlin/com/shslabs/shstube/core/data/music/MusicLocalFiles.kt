@@ -14,10 +14,11 @@ sealed interface MusicLocalFile {
 
 /** Only exact, completed, non-trash/non-vault download links can provide offline audio. */
 class MusicLocalFiles(private val music: MusicDao, private val downloads: DownloadDao) {
-    suspend fun trackForDownload(id: Long): com.shslabs.shstube.core.model.MusicTrack? {
-        val link = music.downloadLink(id) ?: return null
-        return music.track(link.trackKey)?.asMusicTrack()
-    }
+    suspend fun trackForDownload(id: Long): com.shslabs.shstube.core.model.MusicTrack? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val link = music.downloadLink(id) ?: return@withContext null
+            music.track(link.trackKey)?.asMusicTrack()
+        }
 
     suspend fun lookup(key: MusicKey): MusicLocalFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         var missing = false

@@ -79,16 +79,32 @@ class MusicRepositoryTest {
             assertTrue(reopened.downloadAvailability(key) is MusicDownloadAvailability.Unsupported)
         } finally { db.close() }
     }
-    @Test fun pageContinuationDoesNotRefetchOtherProviders() = runBlocking {
+    @Test fun queueRestoreUsesOnlyValidatedLocalSnapshots() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
         try {
-            val a = Source(MusicSource.AUDIUS)
-            val b = Source(MusicSource.ARCHIVE)
-            val clock = FakeClock()
-            val repository = MusicRepositoryImpl(listOf(a, b), MusicCatalogCache(RoomMusicCacheStore(db.musicDao()), clock), db.musicDao(), noMetadata, noArt, clock)
-            repository.search("q", MusicFilters(), mapOf(MusicSource.AUDIUS to MusicCursor(MusicSource.AUDIUS, "next"))).toList()
-            assertEquals(1, a.calls)
-            assertEquals(0, b.calls)
+            val dao = db.musicDao()
+            val key = MusicKey(MusicSource.ARCHIVE, "restore-item", "one.mp3")
+            val track = MusicTrack(key, "Saved recording", sourcePage = "https://archive.org/download/restore-item/one.mp3")
+            dao.upsertTrack(track.asMusicEntity())
+            val repository = MusicRepositoryImpl(emptyList(), MusicCatalogCache(RoomMusicCacheStore(dao)), dao, noMetadata, noArt)
+            assertEquals(track, repository.savedTrack(key))
+            assertNull(repository.savedTrack(key.copy(file = "missing.mp3")))
+            assertNull(repository.savedTrack(MusicKey(MusicSource.ARCHIVE, "unseen", "one.mp3")))
         } finally { db.close() }
+    }
+    @Test fun oversizedCatalogEntriesAreNotRetainedInRoomOrMemory() = runBlocking {
+        val store = MemoryMusicCacheStore()
+        val cache = MusicCatalogCache(store)
+        var calls = 0
+        val payload = "x".repeat(MUSIC_MEMORY_PAYLOAD_LIMIT + 1)
+        repeat(2) {
+            val result = cache.get(MusicSource.ARCHIVE, "large", 60_000) { _, _ ->
+                calls++
+                MusicResult.Success(MusicCachedPayload(payload, System.currentTimeMillis(), false))
+            }
+            assertTrue(result is MusicResult.Success)
+        }
+        assertEquals(2, calls)
+        assertTrue(store.rows.isEmpty())
     }
 }

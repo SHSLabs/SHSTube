@@ -141,21 +141,67 @@ class PlayerController(
     /** Called by the library so it can remember playback positions. */
     var onPositionSave: ((id: String, positionMs: Long) -> Unit)? = null
 
+    private var connectionGeneration = 0L
     private fun withController(block: (MediaController) -> Unit) {
         val c = _player.value as? MediaController
         if (c != null) { block(c); return }
         pending += block
         if (connecting) return
         connecting = true
+        val generation = ++connectionGeneration
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(controller: MediaController) {
+                    if (_player.value !== controller) return
+                    flushListening()
+                    listeningItem = null
+                    listening.discontinuity()
+                    controller.removeListener(listener)
+                    _player.value = null
+                    ticker?.cancel()
+                    ticker = null
+                    connecting = false
+                    connectionGeneration++
+                    pending.clear()
+                    restoreJob?.cancel()
+                    restoreStarted = false
+                    _state.update { it.copy(isPlaying = false, playWhenReady = false, isBuffering = false) }
+                    controller.release()
+                }
+            }).buildAsync()
         future.addListener({
+            if (generation != connectionGeneration) {
+                runCatching { future.get() }.getOrNull()?.release()
+                return@addListener
+            }
             connecting = false
-            val controller = runCatching { future.get() }.getOrNull() ?: return@addListener
+            val controller = runCatching { future.get() }.getOrNull()
+            if (controller == null) {
+                pending.clear()
+                restoreStarted = false
+                return@addListener
+            }
             controller.addListener(listener)
             _player.value = controller
-            pending.toList().forEach { it(controller) }
-            pending.clear()
+            // A recreated service has no timeline, but this process may still own the logical queue.
+            // Rebind it paused before applying new user commands; never restart background audio implicitly.
+            if (controller.mediaItemCount == 0 && queue.isNotEmpty()) {
+                val saved = _state.value
+                val index = queue.indexOfFirst { it.occurrenceId == saved.current?.occurrenceId }.coerceAtLeast(0)
+                controller.setMediaItems(queue.map { it.toMediaItem() }, index, saved.positionMs.coerceAtLeast(0))
+                controller.repeatMode = saved.repeatMode
+                controller.shuffleModeEnabled = saved.shuffle
+                controller.playbackParameters = PlaybackParameters(saved.speed)
+                setAudioOnlyInternal(controller, saved.audioOnly)
+                controller.pause()
+                sync(controller)
+            }
+            pending.toList().also { pending.clear() }.forEach { action ->
+                runCatching { action(controller) }.onFailure {
+                    _state.update { state -> state.copy(error = "The player request could not be completed") }
+                }
+            }
             startTicker()
         }, MoreExecutors.directExecutor())
     }
@@ -178,12 +224,12 @@ class PlayerController(
     private var listeningStarted = 0L
     private var historyEnabled = prefs.playHistory
 
-    /** Restore the same controller queue paused. User queue changes win over an in-flight restore. */
+    private var restoreJob: kotlinx.coroutines.Job? = null
     private fun restoreMusicQueue() {
         if (restoreStarted || queueEpoch.revision != 0L || musicLibrary == null || musicRepository == null) return
         restoreStarted = true
         val revision = queueEpoch.beginRestore()
-        scope.launch {
+        restoreJob = scope.launch {
             try {
                 val saved = musicLibrary.queue() ?: return@launch
                 if (saved.entries.isEmpty()) return@launch
@@ -193,10 +239,10 @@ class PlayerController(
                         val uri = entry.legacyUri?.takeIf { com.shslabs.shstube.core.data.music.safeLegacyMusicQueueUri(it) }
                             ?: return@mapNotNull null
                         PlayItem(id = uri, uri = uri, title = entry.title.orEmpty(), isVideo = false, occurrenceId = entry.occurrenceId)
-                    } else when (val result = musicRepository.track(key)) {
-                        is com.shslabs.shstube.core.model.MusicResult.Success -> MusicPlayback.item(result.value, entry.occurrenceId)
-                        is com.shslabs.shstube.core.model.MusicResult.Failure -> null
-                    }
+                    } else try {
+                        musicRepository.savedTrack(key)?.takeIf { it.key == key }?.let { MusicPlayback.item(it, entry.occurrenceId) }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
                 }
                 if (!queueEpoch.isCurrent(revision) || queue.isNotEmpty() || restored.isEmpty()) return@launch
                 withController { c ->
@@ -210,7 +256,6 @@ class PlayerController(
                     c.playbackParameters = PlaybackParameters(saved.speed.coerceIn(0.25f, 3f))
                     setAudioOnlyInternal(c, true)
                     c.pause()
-                    // Do not prepare network audio merely because the app launched.
                     queueEpoch.finishRestore(revision)
                     sync(c)
                     persistMusicQueue()
@@ -253,7 +298,7 @@ class PlayerController(
         val total = listening.listenedMs
         val finished = listening.completed
         scope.launch {
-            try { library.recordListening(item, token, started, System.currentTimeMillis(), total, finished) }
+            try { library.recordListening(item, token, started, maxOf(started, System.currentTimeMillis()), total, finished) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { _state.update { it.copy(error = "Listening history could not be saved") } }
         }
@@ -270,7 +315,8 @@ class PlayerController(
             listeningItem = item
             listening = MusicListeningCounter()
             listeningToken = java.util.UUID.randomUUID().toString()
-            listeningStarted = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            listeningStarted = musicHistory?.sessionStartedAt(now) ?: now
         }
         listening.sample(p.currentPosition.coerceAtLeast(0), android.os.SystemClock.elapsedRealtime(),
             p.isPlaying && prefs.playHistory, p.playbackParameters.speed)
@@ -325,9 +371,10 @@ class PlayerController(
     fun replaceCurrent(item: PlayItem, audioOnly: Boolean = state.value.audioOnly) = withController { c ->
         val index = c.currentMediaItemIndex
         if (index !in queue.indices || queue[index].id != item.id) return@withController
-        queue = queue.toMutableList().apply { set(index, item) }
+        val replacement = item.copy(occurrenceId = queue[index].occurrenceId)
+        queue = queue.toMutableList().apply { set(index, replacement) }
         // Inserting then removing forces a source reload even if only caption configuration changed.
-        c.addMediaItem(index + 1, item.toMediaItem())
+        c.addMediaItem(index + 1, replacement.toMediaItem())
         c.seekTo(index + 1, item.startPositionMs)
         c.removeMediaItem(index)
         setAudioOnlyInternal(c, audioOnly)
@@ -355,6 +402,7 @@ class PlayerController(
             queue = queue.subList(0, at) + additions + queue.subList(at, queue.size)
             c.addMediaItems(at, additions.map { it.toMediaItem() })
         }
+        setAudioOnlyInternal(c, queue.getOrNull(c.currentMediaItemIndex)?.isVideo == false)
         sync(c)
         persistMusicQueue()
     }
@@ -566,6 +614,23 @@ class PlayerController(
         _state.update { it.copy(audioOnly = on) }
     }
 
+    /** Capture before Media3 releases its timeline; reconnect/restore must not observe an empty released player. */
+    internal fun serviceClosing(player: Player) {
+        if (queue.isNotEmpty() && player.mediaItemCount > 0) {
+            sampleListening(player)
+            sync(player)
+            saveCurrentPosition()
+            flushListening()
+            persistMusicQueue()
+        }
+        // Release events must not replace the saved queue with an empty released timeline.
+        _player.value?.removeListener(listener)
+        ticker?.cancel()
+        ticker = null
+        listeningItem = null
+        listening.discontinuity()
+    }
+
     private fun saveCurrentPosition() {
         val c = _player.value ?: return
         val cur = _state.value.current ?: return
@@ -616,7 +681,8 @@ class PlayerController(
         val h = history ?: return
         // Online videos and songs keep their picture and channel for the watch history.
         val online = !item.resumeKey.startsWith("/")
-        val requestedAt = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        val requestedAt = musicHistory?.sessionStartedAt(now) ?: now
         scope.launch {
             try {
                 val write: suspend () -> Unit = { h.save(item.resumeKey, item.title, positionMs, durationMs, opened, item.artwork.takeIf { online }, item.artist.takeIf { online }) }
@@ -723,16 +789,20 @@ class PlayerController(
         }
     }
 
-    private fun startTicker() = scope.launch {
-        var ticks = 0
-        while (isActive) {
-            _player.value?.let { p ->
-                sampleListening(p)
-                if (p.isPlaying) sync(p)
-                if (p.isPlaying && ++ticks % 20 == 0) { saveCurrentPosition(); flushListening(); persistMusicQueue() }
-                checkSleep(p)
+    private var ticker: kotlinx.coroutines.Job? = null
+    private fun startTicker() {
+        ticker?.cancel()
+        ticker = scope.launch {
+            var ticks = 0
+            while (isActive) {
+                _player.value?.let { p ->
+                    sampleListening(p)
+                    if (p.isPlaying) sync(p)
+                    if (p.isPlaying && ++ticks % 20 == 0) { saveCurrentPosition(); flushListening(); persistMusicQueue() }
+                    checkSleep(p)
+                }
+                delay(500)
             }
-            delay(500)
         }
     }
 

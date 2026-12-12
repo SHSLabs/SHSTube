@@ -13,6 +13,8 @@ interface MusicProvider {
     suspend fun artist(id: MusicKey): MusicResult<MusicArtist> = unsupported()
     suspend fun album(id: MusicKey): MusicResult<MusicAlbum> = unsupported()
     suspend fun track(id: MusicKey): MusicResult<MusicTrack>
+    /** Bypass provider browse caches for a current access check, not merely the repository snapshot. */
+    suspend fun refreshTrack(id: MusicKey): MusicResult<MusicTrack> = track(id)
     suspend fun resolveStreams(trackId: MusicKey): MusicResult<List<MusicStream>>
     suspend fun downloadAvailability(trackId: MusicKey): MusicDownloadAvailability
 }

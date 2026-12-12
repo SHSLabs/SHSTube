@@ -34,7 +34,9 @@ fun MusicTrackActions(track: MusicTrack, onPlaying: () -> Unit = {}) {
     var busy by remember(track.key) { mutableStateOf(false) }
     var save by remember(track.key) { mutableStateOf(false) }
     var availability by remember(track.key) { mutableStateOf<MusicDownloadAvailability?>(null) }
-    val favorites by remember(library) { library.favorites.catch { message = "Saved favorites could not be read"; emit(emptyList()) } }.collectAsStateWithLifecycle(emptyList())
+    val favorite by remember(library, track.key) {
+        library.isFavorite(track.key).catch { message = "Saved favorite state could not be read"; emit(false) }
+    }.collectAsStateWithLifecycle(false)
     val tasks by remember(track.key) { downloads.tasks(track.key).catch { message = "Download progress could not be read"; emit(emptyList()) } }.collectAsStateWithLifecycle(emptyList())
     var checkingRights by remember(track.key) { mutableStateOf(false) }
     fun action(block: suspend () -> Unit) {
@@ -69,7 +71,6 @@ fun MusicTrackActions(track: MusicTrack, onPlaying: () -> Unit = {}) {
             modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Play next") }
         TextButton(onClick = { play(2) }, enabled = !busy && unavailable == null, shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Add to queue") }
-        val favorite = favorites.any { it.key == track.key }
         TextButton(onClick = { action { library.toggleFavorite(track) } }, enabled = !busy, shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text(if (favorite) "Remove from favorites" else "Add to favorites") }
         TextButton(onClick = { save = true }, shape = MaterialTheme.shapes.medium,

@@ -35,7 +35,7 @@ class OkHttpMusicTransport(plain: OkHttpClient) : MusicHttpTransport {
         cache(null); proxy(java.net.Proxy.NO_PROXY); followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
         dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname).also { addresses ->
-                if (addresses.isEmpty() || addresses.any { !publicAddress(it) }) throw IOException("Unsafe music host")
+                if (addresses.isEmpty() || addresses.any { !publicMusicAddress(it) }) throw IOException("Unsafe music host")
             }
         })
     }.build()
@@ -99,12 +99,6 @@ internal fun safeMusicUrl(value: String): HttpUrl? = value.toHttpUrlOrNull()?.ta
     it.scheme in setOf("http", "https") && it.username.isEmpty() && it.password.isEmpty() &&
         it.host != "localhost" && !it.host.endsWith(".localhost") && !it.host.endsWith(".local") && it.port in setOf(80, 443) &&
         !(it.host.matches(Regex("[0-9.]+")) || it.host.contains(':'))
-}
-private fun publicAddress(address: InetAddress): Boolean {
-    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress) return false
-    val b = address.address.map { it.toInt() and 255 }
-    if (b.size == 4) return !(b[0] == 0 || b[0] == 100 && b[1] in 64..127 || b[0] == 192 && b[1] == 0 || b[0] == 198 && b[1] in 18..19 || b[0] >= 224)
-    return b.size == 16 && b[0] in 0x20..0x3f
 }
 
 internal class MusicHttpException(val response: MusicHttpResponse) : IOException("Music source HTTP ${response.code}")

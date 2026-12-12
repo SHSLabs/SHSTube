@@ -11,6 +11,17 @@ import org.junit.Test
 
 /** In-memory exchanges exercise the same interceptor used by playback and downloads; no network. */
 class MusicMediaHttpTest {
+    @Test fun playbackClientsAreReusedWithoutSharingProviderPolicy() {
+        val transport = MusicMediaHttp(ProviderRequestScheduler())
+        val archive = transport.client(MusicSource.ARCHIVE)
+        assertSame(archive, transport.client(MusicSource.ARCHIVE))
+        val audius = transport.client(MusicSource.AUDIUS)
+        assertNotSame(archive, audius)
+        assertSame(archive.connectionPool, audius.connectionPool)
+        assertSame(archive.dispatcher, audius.dispatcher)
+        assertSame(CookieJar.NO_COOKIES, archive.cookieJar)
+    }
+
     @Test fun redirectsKeepByteSelectionButStripCredentialsAndInternalMarkers() {
         val seen = mutableListOf<Request>()
         val policy = MusicMediaHttp(ProviderRequestScheduler())

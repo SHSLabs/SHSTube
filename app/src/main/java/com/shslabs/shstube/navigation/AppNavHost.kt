@@ -507,12 +507,18 @@ fun AppNavHost(nav: NavHostController) {
                     onOpen = { id -> if (music) nav.navigate(MusicLocalPlaylistRoute(id)) else nav.navigate(LocalPlaylistRoute(id)) })
             }
             composable<LocalPlaylistRoute> { e ->
-                com.shslabs.shstube.feature.video.LocalPlaylistScreen(
-                    e.toRoute<LocalPlaylistRoute>().id, nav::popBackStack,
+                val playlistId = e.toRoute<LocalPlaylistRoute>().id
+                val playlists = koinInject<com.shslabs.shstube.core.data.LocalPlaylistRepository>()
+                val playlist by remember(playlists, playlistId) { playlists.playlist(playlistId) }.collectAsStateWithLifecycle(null)
+                if (playlist?.isMusic == true) {
+                    // Old back-stack/restored routes must use the same provider-aware surface too.
+                    MusicLocalPlaylistScreen(playlistId, nav::popBackStack,
+                        onOpenTrack = { nav.navigate(MusicTrackRoute(it.encoded())) }, modifier = Modifier.statusBarsPadding())
+                } else com.shslabs.shstube.feature.video.LocalPlaylistScreen(
+                    playlistId, nav::popBackStack,
                     onPlay = { list, items, index ->
                         if (list.isMusic) {
-                            player.play(items.map { com.shslabs.shstube.core.media.OnlineAudio.item(it.url, it.title, it.uploader, it.thumbnail) }, index, audioOnly = true)
-                            nav.navigate(PlayerRoute) { launchSingleTop = true }
+                            nav.navigate(MusicLocalPlaylistRoute(list.id)) { launchSingleTop = true }
                         } else {
                             // The video page plays the rest of the playlist one after another.
                             com.shslabs.shstube.core.navigation.VideoQueue.start(list.name, items)
@@ -520,7 +526,10 @@ fun AppNavHost(nav: NavHostController) {
                             nav.navigate(VideoRoute(v.url, v.title.ifBlank { null }, v.thumbnail))
                         }
                     },
-                    onDownloadAll = { name, links -> nav.navigate(BulkRoute(links.joinToString("\n"), name)) },
+                    onDownloadAll = { name, links ->
+                        if (playlist?.isMusic == false) nav.navigate(BulkRoute(links.joinToString("\n"), name))
+                        else nav.navigate(MusicLocalPlaylistRoute(playlistId)) { launchSingleTop = true }
+                    },
                 )
             }
             composable<BulkJobRoute> { e ->

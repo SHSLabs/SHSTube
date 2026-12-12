@@ -12,7 +12,7 @@ import org.junit.Test
 internal fun fixture(name: String): String = requireNotNull(object {}.javaClass.getResourceAsStream("/music/$name")).bufferedReader().use { it.readText() }
 internal class FakeClock(var time: Long = 0) : MusicClock { override fun nowMs() = time; suspend fun sleep(ms: Long) { time += ms } }
 internal class FakeTransport(val respond: (String, Map<String, String>) -> MusicHttpResponse) : MusicHttpTransport {
-    val urls = mutableListOf<String>()
+    val urls: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
     override suspend fun get(url: String, headers: Map<String, String>): MusicHttpResponse { urls += url; return respond(url, headers) }
 }
 
@@ -82,6 +82,26 @@ class MusicProviderTest {
         assertTrue(provider.downloadAvailability(flac) is MusicDownloadAvailability.Restricted)
         assertEquals(3, http.urls.size)
     }
+    @Test fun forcedArchiveTrackRefreshInvalidatesParsedBrowseMetadataAfterDenial() = runBlocking {
+        val clock = FakeClock()
+        var denied = false
+        var forced = false
+        val http = FakeTransport { _, headers ->
+            if (denied) {
+                forced = headers["Cache-Control"] == "no-cache"
+                MusicHttpResponse(403, "")
+            } else MusicHttpResponse(200, fixture("archive.json"))
+        }
+        val provider = ArchiveProvider(http, ProviderRequestScheduler(clock, clock::sleep) { 0 }, MusicRightsPolicy(), clock)
+        val key = MusicKey(MusicSource.ARCHIVE, "fixture-item", "01.mp3")
+        assertTrue(provider.track(key) is MusicResult.Success)
+        denied = true
+        val refreshed = provider.refreshTrack(key) as MusicResult.Failure
+        assertEquals(MusicErrorKind.RESTRICTED, refreshed.error.kind)
+        assertTrue(forced)
+        assertTrue(provider.track(key) is MusicResult.Failure)
+    }
+
     @Test fun privateOriginalsAndUnsafePathsDoNotBecomePlayableDerivatives() {
         val item = ArchiveMapper.item("file-policy", parseObject(fixture("archive-file-policy.json")), MusicRightsPolicy(), 0)
         assertEquals(listOf("one.mp3"), item.tracks.map { it.key.file })

@@ -9,7 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 internal class MemoryMusicCacheStore : MusicCacheStore {
-    val rows = mutableMapOf<Pair<String, String>, MusicCatalogCacheEntity>()
+    val rows = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, MusicCatalogCacheEntity>()
     override suspend fun read(source: MusicSource, key: String) = rows[source.name to key]
     override suspend fun write(row: MusicCatalogCacheEntity) { rows[row.provider to row.cacheKey] = row }
     override suspend fun remove(source: MusicSource, key: String) { rows.remove(source.name to key) }

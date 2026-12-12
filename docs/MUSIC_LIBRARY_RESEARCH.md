@@ -1,10 +1,57 @@
 # SHS Music Library — Part B research and implementation plan
 
-Research date: 2026-12-11. Status: completed research and planning only; no app implementation is part of this document.
+Research date: 2026-12-11. Implementation status updated: 2026-12-12. **B1–B3 are implemented; B4 source hardening and regression-test additions are implemented in the uncommitted working tree. Release validation remains open.**
 
-The coordinator has already verified the provider capabilities below live today. Those checks are accepted as established facts and were not repeated. No additional web requests were needed for this pass; documentation URLs below are references, not a claim of fresh endpoint verification. Repository findings come from reading the current main checkout's source/build configuration, not generated build artifacts or other worktrees. Proposed APIs, table names, and batch boundaries are plans, not claims that these features already exist.
+## Current implementation and release status
 
-**Scope and rules:** only this document was created/edited. No app code, build, Gradle invocation, git command, commit or sub-agent was used. `CLAUDE.md` and `DESIGN_RULES.md` were read. `CLAUDE.md` references `AGENTS.md`, but that file is absent from this checkout (direct read and filename search); it could not be followed or reconstructed. This missing repository-rule file should be restored/read before implementation. This documentation-only research does not claim a design-token audit or device verification.
+The sections below preserve the original research and proposed batch boundaries as a design record; future-tense statements there are not the current shipping-status ledger. This section takes precedence for implementation status. B1–B3 compilation was reported successful in the continuation brief; it was not rerun here. B4 is source-reviewed, not compile-, test-, device-, or release-verified.
+
+| Batch | Implemented behavior | Validation status |
+|---|---|---|
+| B1 — foundation | Provider-qualified identities and provenance; v11 Room entities/migrations; Audius/Archive catalogs; MusicBrainz/CAA metadata/art; conservative rights policy, scheduler, isolated HTTP transport, caches, backup references and fixture tests. | Existing v11 schema export and v10 SQL baseline/migration tests are present. No migration/test execution in this B4 continuation. |
+| B2 — home/search/details | Provider home sections; cancellable federated search with independent cursors/partial errors; explicit MusicBrainz metadata lane; source/rights/facet details; provider-aware navigation and existing theme/image stack. | Existing presentation/accessibility fixtures are source artifacts, not proof of device accessibility or screenshot verification. |
+| B3 — playback/library/downloads | One Media3 service/controller; stable `shsmusic` route and queue occurrences; paused logical-queue restore; favorites, existing local playlists and confirmed-listening history; exact-file rights-gated enqueue/retry/re-download; existing Android/desktop download engines and local-file lookup. | Integration is present in source. Background/notification/browser/file/range behavior still needs the runtime matrix below. |
+| B4 — hardening | Bounded metadata retention; worker-confined decoding/enqueue filesystem work; local-only queue snapshot loading; MediaController disconnect/recreation and single-ticker ownership; teardown capture; cancellation-safe history clear; monotonic listening ledger; exact-range/truncation checks; intent replay/link reconciliation checks; track-scoped DAO subscriptions, shared playback HTTP pools and lazy player queue composition; additional regression cases. | Source-only pass. No git, Gradle, builds, test execution, live provider calls, sub-agents or device runs were used. Existing partial edits were retained and extended. |
+
+### Implemented provider capabilities
+
+| Provider | Catalog/UI | Audio | Deliberately unsupported |
+|---|---|---|---|
+| Audius | Track search, provider trending/home, exact track lookup, uploader/source metadata. | Public stream route resolved at playback time; gated/private/deleted/unavailable tracks denied. **No music downloads.** | Artist/album/chart operations not supplied by this adapter; no invented global charts. |
+| Internet Archive | Allowlisted `audio_music`/`etree` collection search and source-item/file detail; scalar/list metadata and explicit derivative grouping. | Exact supported public file; current stream/access checks; download only with affirmative file-specific access plus retained rights evidence. | Creator names are not artist IDs; public collection membership is not permission; no metadata-service audio substitution. |
+| MusicBrainz | Explicit recording/artist/release/release-group metadata search and exact-ID lookup; provenance and separately scoped area/country/text-language facts. | **None.** One process-wide request lane, at least one second between requests. | No playback/download rights; release text language is not audio language. |
+| Cover Art Archive | Front thumbnails for an exact release MBID; missing art is an ordinary cached result. | **None.** Image rights are separate from metadata/audio rights. | No full-text music catalog or original-scan fallback. |
+
+Jamendo/FMA remain excluded; Commons/Musopen/Wikipedia remain outside the implemented provider set. No paid API or new provider was added. The music path does not add query/library telemetry.
+
+### Rights, credits and supported representations
+
+- The existing download allowlist remains **CC BY and CC BY-SA 1.0/2.0/2.5/3.0/4.0, CC0 1.0**, or a separately verified public-domain claim with verification reference and jurisdiction. Unknown, contradictory, restricted, NC, ND and unsupported public-domain assertions do not become download grants. A source declaration is retained evidence, not independent proof of ownership.
+- Archive audio access also applies the existing conservative playback policy; rights/access are rechecked for the exact file before network playback/download/retry. Completed permitted local files can play offline without a network rights lookup; missing local files fail visibly rather than silently switching to a network rendition. Trash/vault files are excluded.
+- Retain creator/uploader, recording title, source link, license/version, attribution and applicable modification/share-alike obligations. MusicBrainz contributor/field licensing and CAA artwork source links remain separate. Download evidence survives task deletion through nullable links; clearing listening history does not remove favorites/playlists/download evidence.
+- Archive format mapping currently recognizes MP3, FLAC (including declared 24-bit FLAC), Ogg Vorbis/Opus, WAV, AAC and MPEG-4 audio; downloadable extensions are `mp3`, `flac`, `ogg`, `opus`, `wav`, `aac`, `m4a`. Android Media3/device decoder capability varies; desktop uses the existing download engine, not a new music player. These are source-supported representations, not a certified device/codec matrix.
+- Provider terms, takedown handling and composition/performance/recording/image/text licenses require final human release review. This continuation did **not** retrieve or freshly approve provider terms; the research references below retain their original observation date.
+
+### Regression additions and unverified release gates
+
+Added/extended source tests cover stream reopen and cancellation ownership, stale/expired/wrong identity, invalid/unknown-total/final-short byte ranges, inconsistent lengths and premature EOF; history-clear ordering/cancellation/failure/same-millisecond restarts/backward-clock boundaries; monotonic ledger totals/completion and token identity; interrupted/consumed/mismatched download intents, reconciliation and completion linkage; local missing/trash/vault/exact-file behavior; scoped playlist snapshots/corrupt bindings; forced provider refresh after a browse-cache denial; shared isolated playback clients; and oversized cache non-retention. **None of these tests was executed in this B4 continuation.**
+
+Before release:
+
+1. Compile affected Android/desktop source and tests; run data/database/download regression suites and the existing queue/scheduler/rights/backup/migration suites. DAO projection changes require Room generation/validation. No schema version or migration SQL was changed by this continuation. Logical music URI validation now rejects duplicate keys/paths/ports; exercise it through the Android session boundary.
+2. Exercise service teardown/reconnect, foreground/background/audio focus/noisy output, paused dismiss, notification/native seek/skip/stop, forced process death and paused restore. Restoration intentionally uses local snapshots and revalidates only when opened. Force-kill can still lose the latest periodic/debounced save; no synchronous persistence guarantee is claimed.
+3. Exercise Audius discovery/content redirects and expired routes; Archive current rights removal, offline/missing files, HTTP range/no-range/truncation, `429`/`Retry-After`, bounded retries, cancellation and interrupted task completion. Verify legacy video/browser/file/download paths and no credential/header leakage.
+4. Measure startup/search/large-library/large-queue behavior on a 2 GB device. Counts and payloads are bounded in the evictable cache, but durable user-referenced music snapshots/evidence intentionally have no eviction policy. The home favorites list, loaded search pages and very large source-item detail lists still need measured stress validation; queue rows are lazy.
+5. Verify light/dark/AMOLED, TalkBack, large font scale, keyboard/focus, narrow/wide windows, contrast and root inset reservations on real screens. Existing token use/static fixtures do not establish these outcomes.
+6. Complete provider terms/attribution/takedown review and restore/read the missing repository `AGENTS.md`. It is absent in this checkout; its rules could not be verified.
+
+---
+
+## Original research context
+
+The coordinator had verified the provider capabilities below on the research date. Those checks were accepted as established facts and were not repeated. Documentation URLs below are references, not a claim of fresh endpoint verification. Historical file/line anchors and proposed APIs are the original planning baseline, not a substitute for the implementation status above.
+
+**Original research-pass scope:** only this document was created/edited; no code/build/Gradle/git/sub-agent was used in that pass. `CLAUDE.md` and `DESIGN_RULES.md` were read. `AGENTS.md` was absent then and remains absent during this continuation.
 
 ## 1. Provider comparison and decisions
 

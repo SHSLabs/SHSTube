@@ -15,7 +15,10 @@ class MusicBrainzClient(
         val url = "https://musicbrainz.org/ws/2/".toHttpUrl().newBuilder().addPathSegments(path).addQueryParameter("fmt", "json").apply {
             query.forEach { (k, v) -> addQueryParameter(k, v) }
         }.build().toString()
-        suspend fun load(force: Boolean) = cache.get(url, forceRefresh = force, ttlMillis = { (it.expiresAt - clock.nowMs()).coerceAtLeast(0) }) {
+        suspend fun load(force: Boolean) = cache.get(url, forceRefresh = force, ttlMillis = {
+            if ((it.result as? MusicResult.Success)?.value?.length?.let { size -> size > MUSIC_MEMORY_PAYLOAD_LIMIT } == true) 0
+            else (it.expiresAt - clock.nowMs()).coerceAtLeast(0)
+        }) {
             val result = musicResult {
                 val body = scheduler.execute(MusicSource.MUSICBRAINZ) {
                     http.get(url, mapOf("User-Agent" to USER_AGENT, "Accept" to "application/json"))
@@ -62,10 +65,13 @@ class MusicBrainzClient(
                 next = if ((root.text("count")?.toLongOrNull() ?: 0) > offset.toLong() + 25) MusicCursor(MusicSource.MUSICBRAINZ, "${offset + 25}") else null)
         }
     }
-    private suspend fun <T> mapped(block: suspend () -> MusicResult<T>): MusicResult<T> = when (val result = musicResult(block)) {
-        is MusicResult.Failure -> result
-        is MusicResult.Success -> result.value
-    }
+    private suspend fun <T> mapped(block: suspend () -> MusicResult<T>): MusicResult<T> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            when (val result = musicResult(block)) {
+                is MusicResult.Failure -> result
+                is MusicResult.Success -> result.value
+            }
+        }
     private suspend fun <T> mapBody(result: MusicResult<String>, map: (String) -> T): MusicResult<T> = when (result) {
         is MusicResult.Failure -> result
         is MusicResult.Success -> musicResult { map(result.value) }

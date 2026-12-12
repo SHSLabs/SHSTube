@@ -2,10 +2,9 @@ package com.shslabs.shstube.feature.player
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,7 +39,10 @@ fun MusicPlayerScreen(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     LaunchedEffect(current == null) { if (current == null) onBack() }
     if (current == null) return
-    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(space.lg), verticalArrangement = Arrangement.spacedBy(space.md)) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(space.lg),
+        verticalArrangement = Arrangement.spacedBy(space.md)) {
+        item(key = "playback-controls") {
+        Column(verticalArrangement = Arrangement.spacedBy(space.md)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onBack, Modifier.size(space.xxxxxl)) { Icon(QtIcons.ArrowBack, "Back from music player") }
             Text("Now playing", style = MaterialTheme.typography.titleLarge)
@@ -78,8 +80,9 @@ fun MusicPlayerScreen(onBack: () -> Unit) {
             TextButton({ sheet.open(page) }, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Download options") }
         }
         Text("Queue · ${state.queue.size} entries", style = MaterialTheme.typography.titleLarge)
-        state.queue.forEachIndexed { index, item ->
-            key(item.occurrenceId) {
+        }
+        }
+        itemsIndexed(state.queue, key = { _, item -> item.occurrenceId }) { index, item ->
                 Surface(shape = MaterialTheme.shapes.medium, border = androidx.compose.foundation.BorderStroke(QtDepth.Border, MaterialTheme.colorScheme.outline),
                     tonalElevation = QtDepth.Elevation, shadowElevation = QtDepth.Elevation) {
                     Column(Modifier.fillMaxWidth().padding(space.sm)) {
@@ -93,9 +96,10 @@ fun MusicPlayerScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-            }
         }
-        TextButton(controller::clearQueue, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Clear queue") }
+        item(key = "clear-queue") {
+            TextButton(controller::clearQueue, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Clear queue") }
+        }
     }
     val historyKey = current.historyKey
     if (saveLegacy && historyKey != null) SaveToPlaylistSheet(

@@ -11,7 +11,7 @@ class ArchiveProvider(
 ) : MusicProvider {
     override val source = MusicSource.ARCHIVE
     override val capabilities = setOf(MusicCapability.SEARCH, MusicCapability.HOME, MusicCapability.ALBUM, MusicCapability.TRACK, MusicCapability.STREAMS, MusicCapability.DOWNLOADS)
-    private val metadata = RequestCache<String, ArchiveItem>(32)
+    private val metadata = RequestCache<String, ArchiveItem>(4)
     override suspend fun search(query: String, filters: MusicFilters, cursor: MusicCursor?): MusicResult<MusicPage> = musicResult {
         require(cursor == null || cursor.source == source)
         val page = cursor?.token?.toIntOrNull() ?: if (cursor == null) 1 else throw IllegalArgumentException("Invalid Archive cursor")
@@ -47,6 +47,10 @@ class ArchiveProvider(
     override suspend fun track(id: MusicKey): MusicResult<MusicTrack> = musicResult {
         require(id.source == source && id.file != null)
         exactTrack(id, item(id.id))
+    }
+    override suspend fun refreshTrack(id: MusicKey): MusicResult<MusicTrack> = musicResult {
+        require(id.source == source && id.file != null)
+        exactTrack(id, metadata.get(id.id, forceRefresh = true, ttlMillis = { 10 * 60_000 }) { fetchItem(id.id, refresh = true) })
     }
     private fun exactTrack(id: MusicKey, item: ArchiveItem): MusicTrack {
         require(id.source == source && id.file != null)

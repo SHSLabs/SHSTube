@@ -6,29 +6,41 @@ import com.shslabs.shstube.core.model.*
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal class MusicLibraryRepositoryImpl(
     private val dao: MusicDao, private val playlists: LocalPlaylistRepository, private val clock: MusicClock = systemMusicClock,
     private val historyBoundary: MusicHistoryBoundary = MusicHistoryBoundary(),
 ) : MusicLibraryRepository {
     override val favorites = dao.favorites().map { rows -> rows.map { it.asMusicTrack() } }
-    override val recentPlays = combine(dao.recentPlays(), dao.observeTracks()) { rows, tracks ->
-        val snapshots = tracks.associateBy { it.trackKey }
-        rows.mapNotNull { row -> snapshots[row.trackKey]?.asMusicTrack()?.let {
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+    override fun isFavorite(key: MusicKey) = dao.observeFavorite(key.encoded())
+    override val recentPlays = combine(dao.recentPlays(), dao.observeRecentTracks()) { rows, tracks ->
+        val snapshots = tracks.associate { it.trackKey to it.asMusicTrack() }
+        rows.mapNotNull { row -> snapshots[row.trackKey]?.let {
             MusicRecentPlay(row.id, it, row.sessionToken, row.startedAt, row.lastPlayedAt, row.listenedMs, row.completed)
         } }
-    }
+    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
     override val recentSearches = dao.recentSearches().map { rows -> rows.map { MusicRecentSearch(it.scopeKey, it.query, musicJson.decodeFromString(it.filtersPayload), it.lastUsedAt) } }
+        .flowOn(Dispatchers.Default)
     override fun playlistEntries(playlistId: Long) = playlists.musicEntries(playlistId)
-    override suspend fun setFavorite(track: MusicTrack, favorite: Boolean) = dao.setFavorite(track.asMusicEntity(), favorite, clock.nowMs())
-    override suspend fun toggleFavorite(track: MusicTrack) = dao.toggleFavorite(track.asMusicEntity(), clock.nowMs())
+    override suspend fun setFavorite(track: MusicTrack, favorite: Boolean) = withContext(Dispatchers.Default) {
+        dao.setFavorite(track.asMusicEntity(), favorite, clock.nowMs())
+    }
+    override suspend fun toggleFavorite(track: MusicTrack) = withContext(Dispatchers.Default) {
+        dao.toggleFavorite(track.asMusicEntity(), clock.nowMs())
+    }
     override suspend fun addToPlaylist(playlistId: Long, track: MusicTrack) = playlists.addMusic(playlistId, track)
     override suspend fun recordListening(track: MusicTrack, sessionToken: String, startedAt: Long, lastPlayedAt: Long, listenedMs: Long, completed: Boolean) {
         require(sessionToken.isNotBlank())
         if (listenedMs < 5_000) return
-        historyBoundary.record(startedAt) {
-            dao.recordPlay(track.asMusicEntity(), MusicRecentPlayEntity(trackKey = track.key.encoded(), sessionToken = sessionToken,
-                startedAt = startedAt, lastPlayedAt = lastPlayedAt, listenedMs = listenedMs, completed = completed), lastPlayedAt - 90L * 86_400_000)
+        withContext(Dispatchers.Default) {
+            historyBoundary.record(startedAt) {
+                dao.recordPlay(track.asMusicEntity(), MusicRecentPlayEntity(trackKey = track.key.encoded(), sessionToken = sessionToken,
+                    startedAt = startedAt, lastPlayedAt = lastPlayedAt, listenedMs = listenedMs, completed = completed), lastPlayedAt - 90L * 86_400_000)
+            }
         }
     }
     override suspend fun clearHistory() {
@@ -41,16 +53,14 @@ internal class MusicLibraryRepositoryImpl(
         dao.rememberSearch(MusicRecentSearchEntity(key, display, musicJson.encodeToString(filters), clock.nowMs()))
     }
     override suspend fun clearSearches() = dao.clearSearches()
-    override suspend fun saveQueue(snapshot: MusicQueueSnapshot) {
-        require(snapshot.schemaVersion == 1 && snapshot.entries.all { it.occurrenceId.isNotBlank() } && snapshot.entries.map { it.occurrenceId }.toSet().size == snapshot.entries.size)
-        require(snapshot.positionMs >= 0 && snapshot.speed.isFinite() && snapshot.speed > 0)
-        require(snapshot.entries.isEmpty() && snapshot.currentIndex == -1 && snapshot.currentOccurrenceId == null ||
-            snapshot.entries.getOrNull(snapshot.currentIndex)?.occurrenceId == snapshot.currentOccurrenceId && snapshot.currentOccurrenceId != null)
-        require(snapshot.entries.all { it.trackKey != null || safeLegacyMusicQueueUri(it.legacyUri.orEmpty()) })
+    override suspend fun saveQueue(snapshot: MusicQueueSnapshot) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        validateMusicQueue(snapshot)
         dao.saveQueue(PlaybackQueueSnapshotEntity(schemaVersion = 1, payload = musicJson.encodeToString(snapshot), updatedAt = snapshot.updatedAt))
     }
-    override suspend fun queue(): MusicQueueSnapshot? = dao.queue()?.takeIf { it.schemaVersion == 1 }?.let {
-        musicJson.decodeFromString<MusicQueueSnapshot>(it.payload)
+    override suspend fun queue(): MusicQueueSnapshot? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        dao.queue()?.takeIf { it.schemaVersion == 1 }?.let {
+            musicJson.decodeFromString<MusicQueueSnapshot>(it.payload).also(::validateMusicQueue)
+        }
     }
     override suspend fun beginDownload(intent: MusicDownloadIntent): MusicDownloadIntent {
         require(intent.downloadId == null && intent.id == 0L && intent.evidence.isNotEmpty())
@@ -66,6 +76,17 @@ internal class MusicLibraryRepositoryImpl(
     override suspend fun completeDownload(intentId: Long, completedAt: Long) = dao.completeDownload(intentId, completedAt)
     private fun MusicDownloadLinkEntity.asIntent() = MusicDownloadIntent(id, intentKey, MusicKey.decode(trackKey), providerFileId,
         requestedAt, musicJson.decodeFromString(evidencePayload), sourcePage, downloadId, deletedHistoryId, completedAt, enqueuedAt)
+}
+
+internal fun validateMusicQueue(snapshot: MusicQueueSnapshot) {
+    require(snapshot.schemaVersion == 1 && snapshot.entries.all { it.occurrenceId.isNotBlank() } &&
+        snapshot.entries.map { it.occurrenceId }.toSet().size == snapshot.entries.size)
+    require(snapshot.positionMs >= 0 && snapshot.speed.isFinite() && snapshot.speed > 0 && snapshot.repeatMode in 0..2)
+    require(snapshot.entries.isEmpty() && snapshot.currentIndex == -1 && snapshot.currentOccurrenceId == null ||
+        snapshot.entries.getOrNull(snapshot.currentIndex)?.occurrenceId == snapshot.currentOccurrenceId && snapshot.currentOccurrenceId != null)
+    require(snapshot.entries.all {
+        if (it.trackKey != null) it.legacyUri == null else safeLegacyMusicQueueUri(it.legacyUri.orEmpty())
+    })
 }
 
 /** Shared by queue capture and validation so rejected browser URLs never discard a saved queue. */

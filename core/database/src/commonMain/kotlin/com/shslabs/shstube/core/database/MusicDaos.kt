@@ -8,14 +8,21 @@ import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+/** One query keeps entry bindings and their snapshots in the same database read. */
+data class MusicPlaylistTrackRow(val entryId: Long, @androidx.room.Embedded val track: MusicTrackEntity)
+
 @Dao
 interface MusicDao {
     @Query("SELECT * FROM music_tracks WHERE trackKey = :key")
     suspend fun track(key: String): MusicTrackEntity?
     @Query("SELECT * FROM music_tracks WHERE trackKey IN (SELECT trackKey FROM music_favorites) OR trackKey IN (SELECT trackKey FROM music_playlist_bindings)")
     suspend fun portableTracks(): List<MusicTrackEntity>
-    @Query("SELECT * FROM music_tracks")
-    fun observeTracks(): Flow<List<MusicTrackEntity>>
+    @Query("SELECT t.*, b.entryId FROM music_tracks t JOIN music_playlist_bindings b ON t.trackKey = b.trackKey JOIN local_playlist_items i ON i.id = b.entryId WHERE i.playlistId = :playlistId ORDER BY i.position")
+    fun playlistTracks(playlistId: Long): Flow<List<MusicPlaylistTrackRow>>
+    @Query("SELECT * FROM music_tracks WHERE trackKey IN (SELECT trackKey FROM music_recent_plays)")
+    fun observeRecentTracks(): Flow<List<MusicTrackEntity>>
+    @Query("SELECT EXISTS(SELECT 1 FROM music_favorites WHERE trackKey = :key)")
+    fun observeFavorite(key: String): Flow<Boolean>
     @Query("SELECT * FROM music_tracks")
     suspend fun tracks(): List<MusicTrackEntity>
     @Upsert suspend fun upsertTrack(track: MusicTrackEntity)
@@ -69,7 +76,8 @@ interface MusicDao {
     @Query("SELECT trackKey FROM music_tracks WHERE sourcePage = :url LIMIT 1") suspend fun keyForSource(url: String): String?
     @Query("SELECT * FROM music_download_links WHERE id = :id") suspend fun intentById(id: Long): MusicDownloadLinkEntity?
     @Query("SELECT * FROM music_download_links WHERE downloadId = :id") suspend fun downloadLink(id: Long): MusicDownloadLinkEntity?
-    @Query("SELECT * FROM music_download_links WHERE trackKey = :key ORDER BY requestedAt DESC") fun downloadLinks(key: String): Flow<List<MusicDownloadLinkEntity>>
+    @Query("SELECT d.* FROM downloads d JOIN music_download_links l ON d.id = l.downloadId WHERE l.trackKey = :key AND d.deletedAt = 0 AND d.inVault = 0 ORDER BY l.requestedAt DESC")
+    fun downloadTasks(key: String): Flow<List<DownloadEntity>>
     @Query("SELECT * FROM music_download_links WHERE trackKey = :key ORDER BY requestedAt DESC") suspend fun linksForTrack(key: String): List<MusicDownloadLinkEntity>
     @Query("SELECT * FROM music_download_links WHERE deletedHistoryId = :id") suspend fun deletedDownloadLink(id: Long): MusicDownloadLinkEntity?
     @Query("UPDATE music_download_links SET evidencePayload = :evidence WHERE id = :id") suspend fun updateDownloadEvidence(id: Long, evidence: String)
@@ -85,7 +93,7 @@ interface MusicDao {
     @Query("UPDATE music_download_links SET completedAt = :at WHERE id = :id") suspend fun completeDownload(id: Long, at: Long)
     @Query("UPDATE music_download_links SET deletedHistoryId = :historyId WHERE downloadId = :downloadId")
     suspend fun linkDeletedHistory(downloadId: Long, historyId: Long)
-    @Query("SELECT * FROM music_download_links WHERE downloadId IS NOT NULL")
+    @Query("SELECT * FROM music_download_links WHERE downloadId IS NOT NULL AND completedAt IS NULL")
     suspend fun enqueuedLinks(): List<MusicDownloadLinkEntity>
     @Query("SELECT * FROM music_download_links WHERE downloadId IS NULL AND completedAt IS NULL AND enqueuedAt IS NULL AND deletedHistoryId IS NULL")
     suspend fun pendingIntents(): List<MusicDownloadLinkEntity>

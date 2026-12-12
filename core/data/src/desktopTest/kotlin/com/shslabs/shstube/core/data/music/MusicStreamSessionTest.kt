@@ -14,12 +14,17 @@ import org.junit.Test
 class MusicStreamSessionTest {
     private val key = MusicKey(MusicSource.ARCHIVE, "item", "a.mp3")
     private fun stream(url: String = "https://archive.org/download/item/a.mp3") = MusicStream(key, "a.mp3", url)
-    private fun client(code: Int = 200, range: String? = null, seen: (Request) -> Unit = {}) =
+    private fun client(code: Int = 200, range: String? = null, payload: String = "audio", knownLength: Boolean = true, seen: (Request) -> Unit = {}) =
         OkHttpClient.Builder().addInterceptor { chain ->
             seen(chain.request())
+            val body = payload.toResponseBody()
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("Fixture")
                 .apply { range?.let { header("Content-Range", it) } }
-                .body("audio".toResponseBody()).build()
+                .body(if (knownLength) body else object : ResponseBody() {
+                    override fun contentType() = body.contentType()
+                    override fun contentLength() = -1L
+                    override fun source() = body.source()
+                }).build()
         }.build()
 
     @Test fun reopenResolvesFreshUrlsAndCloseReleasesEachPermitOnce() {
@@ -44,7 +49,7 @@ class MusicStreamSessionTest {
         var releases = 0
         val seen = mutableListOf<String?>()
         val session = MusicStreamSession({ stream() }, { { releases++ } },
-            { client(206, "bytes 10-12/100") { seen += it.header("Range") } })
+            { client(206, "bytes 10-12/100", payload = "aud") { seen += it.header("Range") } })
         assertEquals(3L, session.open(key, 10, 3))
         assertEquals(3, session.read(ByteArray(8), 0, 8))
         assertEquals(-1, session.read(ByteArray(8), 0, 8))
@@ -67,9 +72,45 @@ class MusicStreamSessionTest {
         assertEquals(1, acquires); assertEquals(1, releases)
     }
 
+    @Test fun malformedAndMismatchedContentRangesAreRejectedAndPermitsReleased() {
+        var releases = 0
+        val badRanges = listOf("bytes 9-12/100", "bytes 10-9/100", "bytes 10-100/100", "bytes 10-12/999999999999999999999999", "not-a-range")
+        for (range in badRanges) {
+            val session = MusicStreamSession({ stream() }, { { releases++ } }, { client(206, range) })
+            try { session.open(key, 10, 3); fail("Invalid Content-Range: $range") } catch (_: IOException) { }
+            session.close()
+        }
+        assertEquals(badRanges.size, releases)
+    }
+
+    @Test fun rejectsInvalidLengthsAndChecksStreamFreshness() {
+        val session = MusicStreamSession({ stream() }, { { } }, { client() })
+        for (length in listOf(0L, -2L)) {
+            try { session.open(key, 0, length); fail("Invalid requested length") } catch (_: IllegalArgumentException) { }
+        }
+        session.close()
+        runBlocking {
+            val audius = MusicKey(MusicSource.AUDIUS, "track")
+            val track = MusicTrack(audius, "Track", sourcePage = "https://audius.co/track",
+                playable = MusicPlayable.AVAILABLE, access = MusicAccess(public = true, streamable = true))
+            val repository = object : MusicRepository {
+                override fun search(query: String, filters: MusicFilters, cursors: Map<MusicSource, MusicCursor>) = kotlinx.coroutines.flow.emptyFlow<MusicSearchState>()
+                override suspend fun home(context: MusicContext) = emptyList<MusicResult<List<MusicSection>>>()
+                override suspend fun track(key: MusicKey, refresh: Boolean) = MusicResult.Success(track)
+                override suspend fun artist(key: MusicKey): MusicResult<MusicArtist> = error("unused")
+                override suspend fun album(key: MusicKey): MusicResult<MusicAlbum> = error("unused")
+                override suspend fun resolveStreams(key: MusicKey) = MusicResult.Success(listOf(MusicStream(audius, audius.id, "https://cdn.example.org/a.mp3")), stale = true)
+                override suspend fun downloadAvailability(key: MusicKey): MusicDownloadAvailability = error("unused")
+                override suspend fun enrich(track: MusicTrack) = MusicResult.Success(track)
+            }
+            try { resolveMusicPlaybackStream(repository, audius); fail("Stale route must not be played") } catch (_: IOException) { }
+        }
+    }
+
+
     @Test fun truncatedRequestedRangeFailsInsteadOfReportingSuccessfulEof() {
         var released = 0
-        val session = MusicStreamSession({ stream() }, { { released++ } }, { client(206, "bytes 10-19/100") })
+        val session = MusicStreamSession({ stream() }, { { released++ } }, { client(206, "bytes 10-19/100", knownLength = false) })
         session.open(key, 10, 10)
         assertEquals(5, session.read(ByteArray(10), 0, 10))
         try { session.read(ByteArray(10), 0, 10); fail("Truncated range") } catch (_: java.io.EOFException) { }
@@ -84,7 +125,7 @@ class MusicStreamSessionTest {
         val loading = async(Dispatchers.IO) { runCatching { session.open(key, 0, -1) } }
         withTimeout(2000) { entered.await() }
         session.close()
-        assertTrue(withTimeout(2000) { loading.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(withTimeout(2000) { loading.await() }.exceptionOrNull() is java.io.InterruptedIOException)
         session.close()
     }
 
@@ -112,7 +153,7 @@ class MusicStreamSessionTest {
         val loading = async(Dispatchers.IO) { runCatching { session.open(key, 0, -1) } }
         withTimeout(2000) { waiting.await() }
         session.close()
-        assertTrue(withTimeout(2000) { loading.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(withTimeout(2000) { loading.await() }.exceptionOrNull() is java.io.InterruptedIOException)
     }
 
     @Test fun productionResolutionRejectsStaleWrongIdentityMetadataAndUnavailableExactFiles() = runBlocking {
@@ -141,8 +182,33 @@ class MusicStreamSessionTest {
         }
         assertEquals(1, streamCalls)
         metadata = MusicResult.Success(track)
+        streams = listOf(MusicStream(audius, audius.id, "https://cdn.example.org/a.mp3", expiresAt = 1))
+        try { resolveMusicPlaybackStream(repository, audius); fail("Expired route must not be played") } catch (_: IOException) { }
         streams = listOf(MusicStream(audius.copy(id = "other"), "other", "https://cdn.example.org/other.mp3"))
         try { resolveMusicPlaybackStream(repository, audius); fail("No recording substitution") } catch (_: IOException) { }
+    }
+
+    @Test fun unknownTotalsAndShortFinalRangesRemainPlayable() {
+        val unknown = MusicStreamSession({ stream() }, { {} }, { client(206, "bytes 10-12/*", payload = "aud") })
+        assertEquals(3L, unknown.open(key, 10, 3))
+        unknown.close()
+        val final = MusicStreamSession({ stream() }, { {} }, { client(206, "bytes 10-12/13", payload = "aud") })
+        assertEquals(3L, final.open(key, 10, 20))
+        assertEquals(3, final.read(ByteArray(20), 0, 20))
+        assertEquals(-1, final.read(ByteArray(20), 0, 20))
+        final.close()
+    }
+
+    @Test fun inconsistentPartialLengthsAndInvalidReadBoundsAreRejected() {
+        for ((range, payload) in listOf("bytes 10-12/100" to "audio", "bytes 10-11/100" to "au")) {
+            val session = MusicStreamSession({ stream() }, { {} }, { client(206, range, payload) })
+            try { session.open(key, 10, 3); fail("Invalid partial response") } catch (_: IOException) { }
+            session.close()
+        }
+        val session = MusicStreamSession({ stream() }, { {} }, { client() })
+        session.open(key, 0, -1)
+        try { session.read(ByteArray(2), 1, 2); fail("Invalid buffer bounds") } catch (_: IllegalArgumentException) { }
+        session.close()
     }
 
     @Test fun closeCancelsAnActiveCallAndReleasesItsPermit() = runBlocking {

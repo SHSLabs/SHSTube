@@ -15,6 +15,7 @@ import com.shslabs.shstube.core.model.MusicPlaylistEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 
 /** Playlists kept on the phone (no account), for videos and for songs, like Flow's local playlists. */
 interface LocalPlaylistRepository {
@@ -64,17 +65,19 @@ internal class LocalPlaylistRepositoryImpl(private val dao: LocalPlaylistDao, pr
     )) != null
 
     override suspend fun addMusic(id: Long, track: MusicTrack): Boolean =
-        dao.addMusicAtomic(LocalPlaylistItemEntity(
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { dao.addMusicAtomic(LocalPlaylistItemEntity(
             playlistId = id, position = 0, url = track.sourcePage, title = track.title,
             thumbnail = track.artwork.firstOrNull()?.url, uploader = track.credits.joinToString { it.name }.ifBlank { null },
             durationSec = track.durationMs?.div(1000) ?: -1, addedAt = System.currentTimeMillis(),
-        ), track.asMusicEntity())
+        ), track.asMusicEntity()) }
 
     override fun musicEntries(id: Long): Flow<List<MusicPlaylistEntry>> =
-        combine(dao.musicBindings(id), music.observeTracks()) { bindings, tracks ->
-            val snapshots = tracks.associateBy { it.trackKey }
-            bindings.mapNotNull { b -> snapshots[b.trackKey]?.asMusicTrack()?.let { MusicPlaylistEntry(b.entryId, it) } }
-        }
+        music.playlistTracks(id).map { rows ->
+            rows.map { row ->
+                // A broken provider binding is not a legacy extractor entry. Fail closed instead of dropping its identity.
+                MusicPlaylistEntry(row.entryId, row.track.asMusicTrack())
+            }
+        }.flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     override suspend fun reorder(id: Long, entryIds: List<Long>) = dao.reorderAtomic(id, entryIds)
 

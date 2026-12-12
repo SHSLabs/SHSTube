@@ -9,6 +9,13 @@ import okhttp3.OkHttpClient
 
 /** Isolated media transport: no browser credentials; validate every redirect and DNS lookup. */
 class MusicMediaHttp(private val scheduler: ProviderRequestScheduler) {
+    private val playbackBase by lazy { OkHttpClient() }
+    private val playbackClients = mutableMapOf<MusicSource, OkHttpClient>()
+    /** All player data sources share pools/dispatchers instead of allocating a client for each queue occurrence. */
+    fun client(source: MusicSource): OkHttpClient = synchronized(playbackClients) {
+        playbackClients.getOrPut(source) { client(playbackBase, source) }
+    }
+
     fun client(plain: OkHttpClient, source: MusicSource): OkHttpClient = plain.newBuilder().apply {
         interceptors().clear()
         networkInterceptors().clear()

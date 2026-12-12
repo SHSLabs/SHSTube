@@ -29,6 +29,25 @@ class MusicLibraryTest {
             try { library.saveQueue(bad); fail("Signed remote URLs must not be persisted") } catch (_: IllegalArgumentException) { }
         } finally { db.close() }
     }
+    @Test fun corruptBoundSnapshotFailsClosedInsteadOfBecomingALegacyEntry() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val lists = db.localPlaylistDao()
+            val music = db.musicDao()
+            val id = lists.insertPlaylist(com.shslabs.shstube.core.database.LocalPlaylistEntity(name = "Music", isMusic = true, createdAt = 0))
+            val track = MusicTrack(MusicKey(MusicSource.ARCHIVE, "item", "a.mp3"), "A", sourcePage = "https://archive.org/download/item/a.mp3")
+            lists.addMusicAtomic(com.shslabs.shstube.core.database.LocalPlaylistItemEntity(playlistId = id, position = 0,
+                url = track.sourcePage, title = track.title, thumbnail = null, uploader = null, durationSec = -1, addedAt = 0), track.asMusicEntity())
+            val media = Proxy.newProxyInstance(com.shslabs.shstube.core.data.MediaRepository::class.java.classLoader,
+                arrayOf(com.shslabs.shstube.core.data.MediaRepository::class.java)) { _, _, _ -> error("No extractor fallback") } as com.shslabs.shstube.core.data.MediaRepository
+            val repository = com.shslabs.shstube.core.data.LocalPlaylistRepositoryImpl(lists, media, music)
+            assertEquals(track, repository.musicEntries(id).first().single().track)
+            music.upsertTrack(track.asMusicEntity().copy(payload = "{}"))
+            try { repository.musicEntries(id).first(); fail("Corrupt provider metadata must not disappear") }
+            catch (_: IllegalArgumentException) { }
+        } finally { db.close() }
+    }
+
     @Test fun listeningThresholdAndPrivacyScopedRecentSearches() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
         try {

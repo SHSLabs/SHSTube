@@ -16,6 +16,55 @@ class MusicHistoryBoundaryTest {
         assertEquals(2000L, resume ?: -1L)
     }
 
+    @Test fun cancellationAfterClearStartsStillPublishesTheCommittedBoundary() = runBlocking {
+        val boundary = MusicHistoryBoundary()
+        val entered = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        var rows = 1
+        val clearing = launch {
+            boundary.clear(10) { entered.complete(Unit); finish.await(); rows = 0 }
+        }
+        entered.await()
+        clearing.cancel()
+        finish.complete(Unit)
+        clearing.join()
+        boundary.record(9) { rows++ }
+        assertEquals(0, rows)
+        assertEquals(1L, boundary.resets.value)
+        boundary.record(11) { rows++ }
+        assertEquals(1, rows)
+    }
+
+    @Test fun failedClearDoesNotPublishOrRejectValidHistoryWrites() = runBlocking {
+        val boundary = MusicHistoryBoundary()
+        try { boundary.clear(10) { throw java.io.IOException("Fixture transaction failure") }; fail("Clear failed") }
+        catch (_: java.io.IOException) { }
+        var written = false
+        boundary.record(1) { written = true }
+        assertTrue(written)
+        assertEquals(0L, boundary.resets.value)
+    }
+
+    @Test fun sessionRestartedInTheClearMillisecondCanRecordAgain() = runBlocking {
+        val boundary = MusicHistoryBoundary()
+        boundary.clear(10) {}
+        var written = false
+        boundary.record(boundary.sessionStartedAt(10)) { written = true }
+        assertTrue(written)
+        assertEquals(11L, boundary.sessionStartedAt(5)) // Clock rollback cannot resurrect the old boundary.
+    }
+
+    @Test fun repeatedClearsDoNotMoveTheBoundaryBackwards() = runBlocking {
+        val boundary = MusicHistoryBoundary()
+        boundary.clear(10) {}
+        boundary.clear(5) {}
+        var written = false
+        boundary.record(8) { written = true }
+        boundary.record(10) { written = true }
+        assertFalse(written)
+        assertEquals(2L, boundary.resets.value)
+    }
+
     @Test fun clearWaitsForAnInFlightWriteAndRejectsOldSessionTotals() = runBlocking {
         val boundary = MusicHistoryBoundary()
         val entered = CompletableDeferred<Unit>()
