@@ -12,7 +12,7 @@ val dataModule = module {
     single<MediaRepository> { MediaRepositoryImpl(get()) { getKoin().getOrNull<com.shslabs.shstube.core.extractor.UniversalExtractor>() } }
     single<SettingsRepository> { SettingsRepositoryImpl(get()) }
     single<SearchHistoryRepository> { SearchHistoryRepositoryImpl(get()) }
-    single<PlaybackHistoryRepository> { PlaybackHistoryRepositoryImpl(get()) }
+    single<PlaybackHistoryRepository> { PlaybackHistoryRepositoryImpl(get(), get(), get()) }
     single<SavedVideosRepository> { SavedVideosRepositoryImpl(get()) }
     single<LocalPlaylistRepository> { LocalPlaylistRepositoryImpl(get(), get(), get()) }
     single<SubscriptionRepository> { SubscriptionRepositoryImpl(get(), get()) }

@@ -61,8 +61,9 @@ class ArchiveProvider(
     }
     override suspend fun resolveStreams(trackId: MusicKey): MusicResult<List<MusicStream>> = musicResult {
         require(trackId.source == source && trackId.file != null)
-        val item = item(trackId.id)
+        val item = fetchItem(trackId.id, refresh = true)
         val track = exactTrack(trackId, item)
+        musicPlaybackUnavailable(track)?.let { throw java.io.IOException(it) }
         if (track.access.restricted) throw MusicHttpException(MusicHttpResponse(403, ""))
         val file = item.files.singleOrNull { it.name == trackId.file } ?: throw MusicHttpException(MusicHttpResponse(404, ""))
         // An alternate is only a same-recording fallback; B3 must not resume bytes against another representation.

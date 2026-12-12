@@ -37,15 +37,8 @@ import com.shslabs.shstube.core.model.MusicSource
 
 @Composable
 internal fun MusicUnavailableActions() {
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
-        Text("Playback and downloads are coming in the next update.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        androidx.compose.material3.OutlinedButton(onClick = {}, enabled = false, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.xxxxxl)) {
-            Text("Playback unavailable")
-        }
-        androidx.compose.material3.OutlinedButton(onClick = {}, enabled = false, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.xxxxxl)) {
-            Text("Downloads unavailable")
-        }
-    }
+    Text("This entity supplies catalog metadata, not a playable recording. Open a provider-linked track to check available actions.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -190,7 +183,7 @@ internal val MusicFacetKind.displayName: String get() = when (this) {
     MusicFacetKind.YEAR -> "Year"
 }
 internal val MusicPlayable.displayName: String get() = when (this) {
-    MusicPlayable.AVAILABLE -> "provider marks stream available; not playable in this update"
+    MusicPlayable.AVAILABLE -> "Provider marks stream available; current access checked on play"
     MusicPlayable.UNKNOWN -> "availability unknown"
     MusicPlayable.RESTRICTED -> "restricted by provider"
     MusicPlayable.UNAVAILABLE -> "unavailable"

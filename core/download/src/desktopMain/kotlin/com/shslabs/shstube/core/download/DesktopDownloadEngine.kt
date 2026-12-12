@@ -62,12 +62,15 @@ internal class DesktopDownloadEngine(
     client: OkHttpClient,
     private val universal: UniversalExtractor?,
     private val torrents: TorrentManager,
+    private val musicGate: MusicDownloadGate,
+    musicScheduler: com.shslabs.shstube.core.data.music.ProviderRequestScheduler,
+    musicHttp: com.shslabs.shstube.core.data.music.MusicMediaHttp,
 ) : DownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = client.newBuilder().protocols(listOf(Protocol.HTTP_1_1))
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private val transfers = kotlinx.coroutines.sync.Semaphore(TransferBudget.transfers())
-    private val transport = ParallelHttpDownloader(http, transfers, Mutex())
+    private val transport = ParallelHttpDownloader(http, transfers, Mutex(), musicScheduler = musicScheduler, musicHttp = musicHttp)
     private val diskHls = DiskHlsDownloader(com.shslabs.shstube.core.extractor.HlsClient(http), transport, transfers)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val nameLock = Mutex()
@@ -85,6 +88,7 @@ internal class DesktopDownloadEngine(
         started = true
         scope.launch { torrents.start() }
         scope.launch {
+            musicGate.reconcile()
             // Anything "running" when the app was closed is resumed.
             dao.byStatus(listOf(DownloadStatus.RUNNING, DownloadStatus.MERGING, DownloadStatus.WAITING_NETWORK))
                 .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
@@ -102,6 +106,7 @@ internal class DesktopDownloadEngine(
     }
 
     override suspend fun enqueue(request: DownloadRequest): Long = nameLock.withLock {
+        val musicIntent = musicGate.validate(request)
         val s = settings.current()
         val root = File(s.downloadDir.ifBlank { settings.defaultDownloadDir }).apply { mkdirs() }.takeIf { it.canWrite() }
             ?: DesktopDirs.downloads.apply { mkdirs() }
@@ -129,6 +134,7 @@ internal class DesktopDownloadEngine(
                 startAfter = request.startAfter, wifiOnly = request.wifiOnly,
             ),
         )
+        musicIntent?.let { musicGate.attach(it, id) }
         reschedule()
         id
     }
@@ -238,9 +244,10 @@ internal class DesktopDownloadEngine(
     private fun partBase(id: Long) = File(DesktopDirs.parts, "task-$id").path
 
     private suspend fun runTask(id: Long) {
-        val e = dao.get(id) ?: return
+        var e = dao.get(id) ?: return
         if (TorrentDownloadStore.torrentId(e.pageUrl) != null) return
         try {
+            e = musicGate.prepareTask(e)
             val target = File(e.filePath).apply { parentFile?.mkdirs() }
             val work = when {
                 e.slideImages != null -> throw IOException("Photo posts with music can't be saved on desktop yet")
@@ -259,7 +266,7 @@ internal class DesktopDownloadEngine(
                 status = DownloadStatus.COMPLETED, completedAt = System.currentTimeMillis(),
                 totalBytes = saved.length(), downloadedBytes = saved.length(), audioTotalBytes = -1, audioDownloadedBytes = 0, error = null,
             )
-            dao.update(done)
+            musicGate.completeTask(done)
             PartFiles.delete(e.filePath, id, DesktopDirs.parts)
         } catch (c: CancellationException) {
             throw c
@@ -320,6 +327,7 @@ internal class DesktopDownloadEngine(
     }
 
     private suspend fun refreshUrls(e: DownloadEntity): DownloadEntity? {
+        musicGate.refresh(e)?.let { return it }
         val page = e.pageUrl ?: return null
         var pageHeaders = emptyMap<String, String>()
         val rawOptions = if (media.canExtract(page)) runCatching { media.details(page, forceRefresh = true).options }.getOrNull()
@@ -415,6 +423,7 @@ internal class DesktopDownloadEngine(
 
     /** Turns the downloaded part(s) into the file the user chose: merged, converted or as it is. */
     private suspend fun finish(e: DownloadEntity, work: File, target: File): File {
+        if (headersOf(e).containsKey(MUSIC_INTENT_HEADER)) return work
         val ext = target.extension.lowercase()
         val audioPart = File(partBase(e.id) + ".audio.part").takeIf { e.audioUrl != null && e.protocol == StreamProtocol.HTTP && e.clipEndMs <= e.clipStartMs && it.exists() }
         val out = File(partBase(e.id) + ".out.$ext")

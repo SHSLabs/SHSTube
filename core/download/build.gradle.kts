@@ -34,6 +34,10 @@ kotlin {
         runtimeOnly(libs.libtorrent4j.windows)
         runtimeOnly(libs.libtorrent4j.macos)
     }
+    sourceSets.desktopTest.dependencies {
+        implementation(projects.core.database)
+        implementation(libs.androidx.sqlite.bundled)
+    }
     sourceSets.getByName("androidHostTest").dependencies {
         implementation(libs.junit)
     }

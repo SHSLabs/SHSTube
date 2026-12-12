@@ -46,9 +46,8 @@ internal class LibraryRepositoryImpl(
     override suspend fun deleteForever(ids: List<Long>) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         // Remember what was deleted so it can be downloaded again later.
-        history.insertAll(
-            ids.mapNotNull { dao.get(it) }.filter { it.status == com.shslabs.shstube.core.model.DownloadStatus.COMPLETED }.map { it.toHistory(now) },
-        )
+        ids.mapNotNull { dao.get(it) }.filter { it.status == com.shslabs.shstube.core.model.DownloadStatus.COMPLETED }
+            .forEach { history.archiveDownload(it, now) }
         ids.forEach { id ->
             dao.get(id)?.let { e ->
                 // Its caption files go with it.
@@ -66,7 +65,7 @@ internal class LibraryRepositoryImpl(
             .filter { !it.inVault && !File(it.filePath).exists() }
         if (gone.isEmpty()) return@withContext 0
         val now = System.currentTimeMillis()
-        history.insertAll(gone.map { it.toHistory(now) })
+        gone.forEach { history.archiveDownload(it, now) }
         dao.delete(gone.map { it.id })
         gone.size
     }

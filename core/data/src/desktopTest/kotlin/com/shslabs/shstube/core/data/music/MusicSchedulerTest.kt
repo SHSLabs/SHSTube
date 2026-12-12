@@ -24,6 +24,22 @@ class MusicSchedulerTest {
         assertTrue(starts[1] - starts[0] >= 2000)
         assertTrue(starts[2] - starts[1] >= 2000)
     }
+    @Test fun mediaConcurrencyIsBoundedAndCooldownSharedWithMetadata() = runBlocking {
+        val clock = FakeClock()
+        val scheduler = ProviderRequestScheduler(clock, clock::sleep) { 0 }
+        val release1 = scheduler.acquireMedia(MusicSource.ARCHIVE)
+        val release2 = scheduler.acquireMedia(MusicSource.ARCHIVE)
+        var thirdStarted = false
+        val third = async { scheduler.acquireMedia(MusicSource.ARCHIVE).also { thirdStarted = true } }
+        kotlinx.coroutines.yield()
+        assertFalse(thirdStarted)
+        scheduler.mediaResponse(MusicSource.ARCHIVE, 429, "3")
+        release1(); release2()
+        val release3 = third.await()
+        assertTrue(clock.time >= 3_000)
+        release3()
+    }
+
     @Test fun cancellationIsNotConvertedIntoEmptyResults() = runBlocking {
         val http = FakeTransport { _, _ -> throw CancellationException("cancelled") }
         val client = MusicBrainzClient(http, ProviderRequestScheduler())

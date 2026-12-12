@@ -233,6 +233,27 @@ fun AppNavHost(nav: NavHostController) {
         val bottomControlsHeight = maxOf(overlayHeight, navBar)
         val contentBottom = bottomControlsHeight + spacing.xxxxxl + spacing.lg + spacing.lg
         CompositionLocalProvider(
+            com.shslabs.shstube.core.ui.LocalMusicPlaylistPlay provides { entries, bindings ->
+                val repository = org.koin.java.KoinJavaComponent.get<com.shslabs.shstube.core.data.music.MusicRepository>(com.shslabs.shstube.core.data.music.MusicRepository::class.java)
+                val files = org.koin.java.KoinJavaComponent.get<com.shslabs.shstube.core.data.music.MusicLocalFiles>(com.shslabs.shstube.core.data.music.MusicLocalFiles::class.java)
+                val items = entries.map { entry ->
+                    val saved = bindings[entry.id]
+                    if (saved == null) com.shslabs.shstube.core.media.OnlineAudio.item(entry.item.url, entry.item.title, entry.item.uploader, entry.item.thumbnail)
+                    else {
+                        val current = when (files.lookup(saved.key)) {
+                            is com.shslabs.shstube.core.data.music.MusicLocalFile.Available -> saved
+                            com.shslabs.shstube.core.data.music.MusicLocalFile.Missing -> throw java.io.IOException("A downloaded playlist file is missing; manage it in Downloads")
+                            com.shslabs.shstube.core.data.music.MusicLocalFile.None -> com.shslabs.shstube.core.media.MusicPlayback.prepare(repository, saved.key)
+                        }
+                        com.shslabs.shstube.core.media.MusicPlayback.item(current)
+                    }
+                }
+                player.play(items, audioOnly = true)
+                nav.navigate(PlayerRoute) { launchSingleTop = true }
+            },
+            com.shslabs.shstube.core.ui.LocalMusicTrackActions provides { track ->
+                com.shslabs.shstube.core.playerui.MusicTrackActions(track) { nav.navigate(PlayerRoute) { launchSingleTop = true } }
+            },
             // The root now reserves and consumes bottom-control space for every destination.
             LocalBottomBarHeight provides 0.dp, LocalBottomBarHidden provides barHidden,
             // Red "watched" bars on YouTube thumbnails everywhere, from the watch history.
@@ -513,7 +534,7 @@ fun AppNavHost(nav: NavHostController) {
             composable<DownloadingRoute> { DownloadingScreen(nav::popBackStack) }
             composable<PlayerRoute> {
                 // Songs get the music player; videos and files the video player.
-                if (com.shslabs.shstube.core.media.OnlineAudio.isMusic(playing.current)) com.shslabs.shstube.feature.player.MusicPlayerScreen(onBack = nav::popBackStack)
+                if (playing.current?.musicTrack != null || playing.current?.uri?.startsWith("qtaudio:") == true || com.shslabs.shstube.core.media.OnlineAudio.isMusic(playing.current)) com.shslabs.shstube.feature.player.MusicPlayerScreen(onBack = nav::popBackStack)
                 else PlayerScreen(onBack = nav::popBackStack, onPip = { FloatingPlayerActivity.start(context) })
             }
             composable<BrowserRoute> { e ->

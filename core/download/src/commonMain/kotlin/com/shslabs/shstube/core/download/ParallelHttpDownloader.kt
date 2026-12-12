@@ -32,6 +32,9 @@ internal class ParallelHttpDownloader(
     private val mergeLock: Mutex,
     private val connectionLimit: () -> Int = { TransferBudget.connections() },
     private val consume: suspend (Int) -> Unit = {},
+    private val musicScheduler: com.shslabs.shstube.core.data.music.ProviderRequestScheduler? = null,
+    private val musicHttp: com.shslabs.shstube.core.data.music.MusicMediaHttp? = null,
+    private val calls: (OkHttpClient) -> okhttp3.Call.Factory = { it },
 ) {
     private data class Probe(val total: Long, val ranges: Boolean, val validator: String?)
     private class RangeRejected : IOException("The server rejected byte ranges")
@@ -68,7 +71,7 @@ internal class ParallelHttpDownloader(
                 identityField(it.key.lowercase(java.util.Locale.ROOT)); identityField(it.value)
             }
             val identity = digest.digest().joinToString("") { "%02x".format(it) }
-            val state = MultipartState.load(part, probe.total, minOf(configured, connectionLimit()), identity)
+            val state = MultipartState.load(part, probe.total, if (headers.containsKey(MUSIC_INTENT_HEADER)) 1 else minOf(configured, connectionLimit()), identity)
             counter.set(state.downloadedBytes())
             val active = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
             fun publish() = activity((0 until state.count).map { i ->
@@ -221,16 +224,23 @@ internal class ParallelHttpDownloader(
 
     /** Also used by disk-backed HLS transfers; cancellation interrupts blocking socket reads. */
     suspend fun <T> execute(request: Request, block: suspend (Response) -> T): T = coroutineScope {
-        val call = http.newCall(request)
-        val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() } finally { call.cancel() }
-        }
+        val isMusic = request.header(MUSIC_INTENT_HEADER) != null
+        val source = com.shslabs.shstube.core.model.MusicSource.ARCHIVE
+        if (isMusic && (musicScheduler == null || musicHttp == null)) throw IOException("Music request policy is unavailable")
+        val client = if (isMusic) musicHttp!!.client(http, source) else http
+        val release = if (isMusic) musicScheduler!!.acquireMedia(source) else null
         try {
-            call.execute().use { block(it) }
-        } catch (e: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw e
-        } finally { cancellation.cancel() }
+            val call = calls(client).newCall(request)
+            val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { call.cancel() }
+            }
+            try {
+                call.execute().use { block(it) }
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                throw e
+            } finally { cancellation.cancel() }
+        } finally { release?.invoke() }
     }
 
     companion object {

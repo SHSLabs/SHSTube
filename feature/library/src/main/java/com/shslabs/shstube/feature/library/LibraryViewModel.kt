@@ -48,6 +48,7 @@ class LibraryViewModel(
     private val player: PlayerController,
     private val gallery: com.shslabs.shstube.core.data.GalleryRepository,
     history: com.shslabs.shstube.core.data.PlaybackHistoryRepository,
+    private val musicFiles: com.shslabs.shstube.core.data.music.MusicLocalFiles,
 ) : ViewModel() {
     val filter = MutableStateFlow(LibraryFilter.ALL)
     val query = MutableStateFlow("")
@@ -94,11 +95,24 @@ class LibraryViewModel(
     fun reloadDownloads() = reload.update { it + 1 }
 
     /** Plays [task] with the rest of the visible list of the same kind as the queue. */
-    fun play(task: DownloadTask, audioOnly: Boolean = false) {
-        val list = ui.value.done.filter { it.type == task.type && File(it.filePath).exists() }
-            .ifEmpty { listOf(task) }
-        val index = list.indexOfFirst { it.id == task.id }.coerceAtLeast(0)
-        player.play(list.map { it.toPlayItem() }, index, audioOnly)
+    fun play(task: DownloadTask, audioOnly: Boolean = false) = viewModelScope.launch {
+        try { playNow(task, audioOnly) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { recheckFiles() }
+    }
+
+    private suspend fun playNow(task: DownloadTask, audioOnly: Boolean = false) {
+        val list = withContext(Dispatchers.IO) {
+            ui.value.done.filter { it.type == task.type && File(it.filePath).isFile }
+                .let { if (it.any { item -> item.id == task.id }) it else listOf(task) }
+        }
+        val items = list.map { download ->
+            val track = musicFiles.trackForDownload(download.id)
+            if (track == null) download.toPlayItem()
+            else com.shslabs.shstube.core.media.MusicPlayback.item(track).copy(
+                id = "dl:${download.id}", startPositionMs = download.lastPlayedPositionMs)
+        }
+        player.play(items, list.indexOfFirst { it.id == task.id }.coerceAtLeast(0), audioOnly)
     }
 
     /** Opens images in the gallery viewer; downloaded video/audio play from their file. */
@@ -115,7 +129,7 @@ class LibraryViewModel(
                 return@launch
             }
             if (task.type != ContentType.IMAGE) {
-                play(task)
+                playNow(task)
                 onFallback()
                 return@launch
             }

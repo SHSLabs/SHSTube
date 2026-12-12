@@ -4,13 +4,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -36,6 +36,8 @@ internal data class MusicLocalPlaylistUiState(
     val entries: List<LocalPlaylistEntry> = emptyList(),
     val bindings: Map<Long, MusicTrack> = emptyMap(),
     val error: String? = null,
+    val mutationError: String? = null,
+    val mutating: Boolean = false,
 )
 
 /** Read the existing playlist and binding tables; no second playlist store or legacy media actions. */
@@ -47,16 +49,32 @@ internal class MusicLocalPlaylistViewModel(
     private val _ui = MutableStateFlow(MusicLocalPlaylistUiState())
     val ui: StateFlow<MusicLocalPlaylistUiState> = _ui
     private var job: Job? = null
+    fun mutate(block: suspend () -> Unit) = viewModelScope.launch {
+        if (_ui.value.mutating) return@launch
+        _ui.update { it.copy(mutating = true, mutationError = null) }
+        try { block() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { _ui.update { it.copy(mutationError = "The playlist change could not be saved") } }
+        finally { _ui.update { it.copy(mutating = false) } }
+    }
+    fun rename(name: String) = mutate { playlists.rename(id, name) }
+    fun remove(entry: Long) = mutate { playlists.remove(entry) }
+    fun moveUp(entry: Long) = mutate {
+        val ids = _ui.value.entries.map { it.id }.toMutableList()
+        val index = ids.indexOf(entry)
+        if (index > 0) { ids.add(index - 1, ids.removeAt(index)); playlists.reorder(id, ids) }
+    }
+    fun delete(done: () -> Unit) = mutate { playlists.delete(id); done() }
     fun load() {
         job?.cancel()
-        _ui.value = MusicLocalPlaylistUiState()
+        _ui.update { it.copy(loading = true, error = null) }
         job = viewModelScope.launch {
             try {
                 combine(playlists.playlist(id), playlists.entries(id), library.playlistEntries(id)) { list, entries, bindings ->
                     MusicLocalPlaylistUiState(false, list, entries, bindings.associate { it.entryId to it.track })
-                }.collect { _ui.value = it }
+                }.collect { loaded -> _ui.update { loaded.copy(mutating = it.mutating, mutationError = it.mutationError) } }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { _ui.value = MusicLocalPlaylistUiState(loading = false, error = "The playlist could not be read from this device.") }
+            catch (_: Exception) { _ui.update { it.copy(loading = false, error = "The playlist could not be read from this device.") } }
         }
     }
 }
@@ -65,6 +83,27 @@ internal class MusicLocalPlaylistViewModel(
 fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKey) -> Unit, modifier: Modifier = Modifier) {
     val vm = koinViewModel<MusicLocalPlaylistViewModel>(key = "music-local-$id") { parametersOf(id) }
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val playlistPlay = com.shslabs.shstube.core.ui.LocalMusicPlaylistPlay.current
+    val downloads = org.koin.compose.koinInject<com.shslabs.shstube.core.download.MusicDownloadCoordinator>()
+    val scope = rememberCoroutineScope()
+    var rename by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf(false) }
+    var bulkResult by remember { mutableStateOf<String?>(null) }
+    var downloading by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    fun play(entries: List<LocalPlaylistEntry>) {
+        if (playing) return
+        playing = true
+        actionError = null
+        scope.launch {
+            try { playlistPlay(entries, ui.bindings) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { actionError = error.message ?: "Playlist playback is unavailable" }
+            finally { playing = false }
+        }
+    }
     val space = MaterialTheme.spacing
     LaunchedEffect(id) { vm.load() }
     Column(modifier.fillMaxSize().readableWidth()) {
@@ -80,13 +119,44 @@ fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKe
                 Modifier.fillMaxSize(), contentPadding = PaddingValues(start = space.lg, end = space.lg, bottom = space.xxl + LocalBottomBarHeight.current),
                 verticalArrangement = Arrangement.spacedBy(space.md),
             ) {
-                item(key = "availability") { MusicUnavailableActions() }
+                item(key = "mutations") {
+                    Column {
+                        if (ui.mutating) Text("Saving playlist change", style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        ui.mutationError?.let {
+                            Text("Playlist change not saved. $it. Try the action again.",
+                                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = space.sm)
+                                    .semantics { liveRegion = LiveRegionMode.Polite })
+                        }
+                        TextButton({ play(ui.entries) }, enabled = !ui.mutating && !playing && ui.entries.isNotEmpty(), shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.heightIn(min = space.xxxxxl)) { Text(if (playing) "Checking playlist playback" else "Play playlist in order") }
+                        actionError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        TextButton({ name = ui.playlist?.name.orEmpty(); rename = true }, enabled = !ui.mutating, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Rename playlist") }
+                        TextButton({ deleting = true }, enabled = !ui.mutating, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Delete playlist") }
+                        TextButton({
+                            downloading = true
+                            val tracks = ui.bindings.values.toList()
+                            val legacyCount = ui.entries.size - tracks.size
+                            scope.launch {
+                                try {
+                                    val result = downloads.enqueueAll(tracks)
+                                    bulkResult = "${result.accepted} permitted downloads queued or already present; ${result.failures.size + legacyCount} skipped. " +
+                                        result.failures.values.distinct().joinToString(" ") +
+                                        if (legacyCount > 0) " Legacy entries require their original download options." else ""
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { bulkResult = "The permitted downloads could not be queued. Try again." }
+                                finally { downloading = false }
+                            }
+                        }, enabled = !ui.mutating && !downloading && ui.entries.isNotEmpty(), shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text(if (downloading) "Checking recording rights" else "Download permitted items") }
+                        bulkResult?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
                 item(key = "local") { Text("Saved on this device · available offline as catalog metadata", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (ui.entries.isEmpty()) item(key = "empty") { MusicState("This playlist is empty", "No saved entries are available.") }
                 items(ui.entries, key = { it.id }) { entry ->
                     val track = ui.bindings[entry.id]
-                    if (track != null) OutlinedCard(onClick = { onOpenTrack(track.key) }, modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)
-                        .semantics { contentDescription = "Open saved track details for ${track.title}, ${track.key.source.displayName}" },
+                    if (track != null) OutlinedCard(modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
                         border = androidx.compose.foundation.BorderStroke(QtDepth.Border, MaterialTheme.colorScheme.outline),
                         elevation = CardDefaults.outlinedCardElevation(
@@ -96,17 +166,41 @@ fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKe
                         ),
                     ) {
                         Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.xs)) {
-                            Text(track.title, style = MaterialTheme.typography.titleSmall)
+                            TextButton({ onOpenTrack(track.key) }, shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)
+                                    .semantics { contentDescription = "Open saved track details for ${track.title}, ${track.key.source.displayName}" }) {
+                                Text(track.title, style = MaterialTheme.typography.titleSmall)
+                            }
                             Text("${track.key.source.displayName} · ${track.playable.displayName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            com.shslabs.shstube.core.ui.LocalMusicTrackActions.current(track)
                         }
-                    } else OutlinedCard(Modifier.fillMaxWidth()) {
+                    } else OutlinedCard(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+                        border = androidx.compose.foundation.BorderStroke(QtDepth.Border, MaterialTheme.colorScheme.outline),
+                        elevation = CardDefaults.outlinedCardElevation(
+                            defaultElevation = QtDepth.Elevation, pressedElevation = QtDepth.Elevation,
+                            focusedElevation = QtDepth.Elevation, hoveredElevation = QtDepth.Elevation,
+                            draggedElevation = QtDepth.Elevation, disabledElevation = QtDepth.Elevation,
+                        ),
+                    ) {
                         Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.xs)) {
                             Text(entry.item.title, style = MaterialTheme.typography.titleSmall)
-                            Text("Legacy saved entry · playback and downloads unavailable in this update", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton({ play(listOf(entry)) }, enabled = !playing, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Play saved legacy entry") }
                         }
+                    }
+                    Column {
+                        TextButton({ vm.remove(entry.id) }, enabled = !ui.mutating, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Remove from playlist") }
+                        TextButton({ vm.moveUp(entry.id) }, enabled = !ui.mutating && ui.entries.firstOrNull()?.id != entry.id, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Move up") }
                     }
                 }
             }
         }
     }
+    if (rename) AlertDialog(onDismissRequest = { rename = false }, title = { Text("Rename playlist") },
+        text = { OutlinedTextField(name, { name = it.take(60) }, enabled = !ui.mutating, label = { Text("Playlist name") }, shape = MaterialTheme.shapes.medium) },
+        confirmButton = { TextButton({ vm.rename(name); rename = false }, enabled = !ui.mutating && name.isNotBlank(), shape = MaterialTheme.shapes.medium) { Text("Rename") } },
+        dismissButton = { TextButton({ rename = false }, shape = MaterialTheme.shapes.medium) { Text("Cancel") } })
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete playlist?") },
+        text = { Text("Remove this playlist and its saved entries from this device. Downloaded files are kept.") },
+        confirmButton = { TextButton({ deleting = false; vm.delete(onBack) }, enabled = !ui.mutating, shape = MaterialTheme.shapes.medium) { Text("Delete playlist") } },
+        dismissButton = { TextButton({ deleting = false }, shape = MaterialTheme.shapes.medium) { Text("Cancel") } })
 }

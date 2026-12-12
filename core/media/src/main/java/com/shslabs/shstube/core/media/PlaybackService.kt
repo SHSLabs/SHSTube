@@ -73,10 +73,19 @@ class PlaybackService : MediaSessionService() {
             .setUserAgent(USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
         // Songs queued by page address get their stream when the player reaches them (see OnlineAudio).
-        val dataSource = ResolvingDataSource.Factory(
+        val legacyDataSource = ResolvingDataSource.Factory(
             DefaultDataSource.Factory(this, ChunkedHttpDataSource.Factory(http)),
             OnlineAudioResolver { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java) },
         )
+        val dataSource = MusicDataSourceFactory(legacyDataSource) {
+            MusicStreamResolver(
+                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicRepository::class.java),
+                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.ProviderRequestScheduler::class.java),
+                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicMediaHttp::class.java),
+                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicLocalFiles::class.java),
+                DefaultDataSource.Factory(this),
+            )
+        }
         // A downloaded video decoder pack has to be loaded before the first track selection to be used for it.
         VideoDecoderPack.loadIfInstalled(this)
         // Phone decoders first; FFmpeg only for what the phone can't decode: audio (else such files play silently) and

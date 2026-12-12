@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.map
 
 internal class MusicLibraryRepositoryImpl(
     private val dao: MusicDao, private val playlists: LocalPlaylistRepository, private val clock: MusicClock = systemMusicClock,
+    private val historyBoundary: MusicHistoryBoundary = MusicHistoryBoundary(),
 ) : MusicLibraryRepository {
     override val favorites = dao.favorites().map { rows -> rows.map { it.asMusicTrack() } }
     override val recentPlays = combine(dao.recentPlays(), dao.observeTracks()) { rows, tracks ->
@@ -25,10 +26,14 @@ internal class MusicLibraryRepositoryImpl(
     override suspend fun recordListening(track: MusicTrack, sessionToken: String, startedAt: Long, lastPlayedAt: Long, listenedMs: Long, completed: Boolean) {
         require(sessionToken.isNotBlank())
         if (listenedMs < 5_000) return
-        dao.recordPlay(track.asMusicEntity(), MusicRecentPlayEntity(trackKey = track.key.encoded(), sessionToken = sessionToken,
-            startedAt = startedAt, lastPlayedAt = lastPlayedAt, listenedMs = listenedMs, completed = completed), lastPlayedAt - 90L * 86_400_000)
+        historyBoundary.record(startedAt) {
+            dao.recordPlay(track.asMusicEntity(), MusicRecentPlayEntity(trackKey = track.key.encoded(), sessionToken = sessionToken,
+                startedAt = startedAt, lastPlayedAt = lastPlayedAt, listenedMs = listenedMs, completed = completed), lastPlayedAt - 90L * 86_400_000)
+        }
     }
-    override suspend fun clearHistory() = dao.clearMusicHistory()
+    override suspend fun clearHistory() {
+        historyBoundary.clear(clock.nowMs()) { dao.clearMusicHistory() }
+    }
     override suspend fun rememberSearch(query: String, filters: MusicFilters, historyAllowed: Boolean) {
         val display = normalizedMusicQuery(query)
         if (!historyAllowed || display.isBlank()) return
@@ -41,7 +46,7 @@ internal class MusicLibraryRepositoryImpl(
         require(snapshot.positionMs >= 0 && snapshot.speed.isFinite() && snapshot.speed > 0)
         require(snapshot.entries.isEmpty() && snapshot.currentIndex == -1 && snapshot.currentOccurrenceId == null ||
             snapshot.entries.getOrNull(snapshot.currentIndex)?.occurrenceId == snapshot.currentOccurrenceId && snapshot.currentOccurrenceId != null)
-        require(snapshot.entries.all { it.trackKey != null || safeLegacyQueueUri(it.legacyUri.orEmpty()) })
+        require(snapshot.entries.all { it.trackKey != null || safeLegacyMusicQueueUri(it.legacyUri.orEmpty()) })
         dao.saveQueue(PlaybackQueueSnapshotEntity(schemaVersion = 1, payload = musicJson.encodeToString(snapshot), updatedAt = snapshot.updatedAt))
     }
     override suspend fun queue(): MusicQueueSnapshot? = dao.queue()?.takeIf { it.schemaVersion == 1 }?.let {
@@ -61,7 +66,10 @@ internal class MusicLibraryRepositoryImpl(
     override suspend fun completeDownload(intentId: Long, completedAt: Long) = dao.completeDownload(intentId, completedAt)
     private fun MusicDownloadLinkEntity.asIntent() = MusicDownloadIntent(id, intentKey, MusicKey.decode(trackKey), providerFileId,
         requestedAt, musicJson.decodeFromString(evidencePayload), sourcePage, downloadId, deletedHistoryId, completedAt, enqueuedAt)
-    private fun safeLegacyQueueUri(value: String): Boolean {
+}
+
+/** Shared by queue capture and validation so rejected browser URLs never discard a saved queue. */
+fun safeLegacyMusicQueueUri(value: String): Boolean {
         val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return false
         // Generic remote URLs can contain sessions. Only stable local files and the existing logical route are portable here.
         if (uri.scheme !in setOf("file", "content", "qtaudio") || uri.userInfo != null || uri.fragment != null) return false
@@ -73,5 +81,4 @@ internal class MusicLibraryRepositoryImpl(
         // Retain canonical extractor pages only, never signed/session media URLs.
         return source.host in setOf("youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be", "soundcloud.com", "www.soundcloud.com") &&
             source.queryParameterNames.all { it in setOf("v", "list", "index") }
-    }
 }

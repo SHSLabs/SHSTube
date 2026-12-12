@@ -66,6 +66,13 @@ interface MusicDao {
     @Query("DELETE FROM music_recent_searches") suspend fun clearSearches()
     @Upsert suspend fun saveQueue(row: PlaybackQueueSnapshotEntity)
     @Query("SELECT * FROM playback_queue_snapshot WHERE id = 1") suspend fun queue(): PlaybackQueueSnapshotEntity?
+    @Query("SELECT trackKey FROM music_tracks WHERE sourcePage = :url LIMIT 1") suspend fun keyForSource(url: String): String?
+    @Query("SELECT * FROM music_download_links WHERE id = :id") suspend fun intentById(id: Long): MusicDownloadLinkEntity?
+    @Query("SELECT * FROM music_download_links WHERE downloadId = :id") suspend fun downloadLink(id: Long): MusicDownloadLinkEntity?
+    @Query("SELECT * FROM music_download_links WHERE trackKey = :key ORDER BY requestedAt DESC") fun downloadLinks(key: String): Flow<List<MusicDownloadLinkEntity>>
+    @Query("SELECT * FROM music_download_links WHERE trackKey = :key ORDER BY requestedAt DESC") suspend fun linksForTrack(key: String): List<MusicDownloadLinkEntity>
+    @Query("SELECT * FROM music_download_links WHERE deletedHistoryId = :id") suspend fun deletedDownloadLink(id: Long): MusicDownloadLinkEntity?
+    @Query("UPDATE music_download_links SET evidencePayload = :evidence WHERE id = :id") suspend fun updateDownloadEvidence(id: Long, evidence: String)
     @Query("SELECT * FROM music_download_links WHERE intentKey = :key") suspend fun intent(key: String): MusicDownloadLinkEntity?
     @Insert suspend fun insertIntent(row: MusicDownloadLinkEntity): Long
     @Transaction suspend fun beginIntent(row: MusicDownloadLinkEntity): MusicDownloadLinkEntity {
@@ -78,6 +85,8 @@ interface MusicDao {
     @Query("UPDATE music_download_links SET completedAt = :at WHERE id = :id") suspend fun completeDownload(id: Long, at: Long)
     @Query("UPDATE music_download_links SET deletedHistoryId = :historyId WHERE downloadId = :downloadId")
     suspend fun linkDeletedHistory(downloadId: Long, historyId: Long)
+    @Query("SELECT * FROM music_download_links WHERE downloadId IS NOT NULL")
+    suspend fun enqueuedLinks(): List<MusicDownloadLinkEntity>
     @Query("SELECT * FROM music_download_links WHERE downloadId IS NULL AND completedAt IS NULL AND enqueuedAt IS NULL AND deletedHistoryId IS NULL")
     suspend fun pendingIntents(): List<MusicDownloadLinkEntity>
     @Query("SELECT * FROM music_catalog_cache WHERE provider = :provider AND cacheKey = :key")

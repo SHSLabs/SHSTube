@@ -13,7 +13,13 @@ class ProviderRequestScheduler(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val jitter: (Long) -> Long = { Random.nextLong(it / 4 + 1) },
 ) {
-    private class Lane { val mutex = Mutex(); var nextAt = 0L; var cooldown = 0L; var failures = 0 }
+    private class Lane {
+        val mutex = Mutex()
+        val media = kotlinx.coroutines.sync.Semaphore(2)
+        var nextAt = 0L
+        @Volatile var cooldown = 0L
+        var failures = 0
+    }
     private val lanes = MusicSource.entries.associateWith { Lane() }
     /** Audius host attempts share one budget. 429/denials are returned, never hidden by host failover. */
     suspend fun execute(source: MusicSource, maxAttempts: Int = 3, request: suspend () -> MusicHttpResponse): MusicHttpResponse {
@@ -32,16 +38,20 @@ class ProviderRequestScheduler(
                     lastFailure = e
                     lane.failures++
                     val backoff = backoff(attempt)
-                    lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), backoff))
-                    if (lane.failures >= 3) lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), 30_000))
+                    synchronized(lane) {
+                        lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), backoff))
+                        if (lane.failures >= 3) lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), 30_000))
+                    }
                     if (attempt == maxAttempts - 1) throw e
                     return@repeat
                 }
                 if (response.code == 429 || response.code in 500..599) {
                     lane.failures++
                     val waitMs = maxOf(retryAfterMs(response.header("Retry-After"), clock.nowMs()) ?: 0, backoff(attempt))
-                    lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), waitMs))
-                    if (lane.failures >= 3) lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), 30_000))
+                    synchronized(lane) {
+                        lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), waitMs))
+                        if (lane.failures >= 3) lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(), 30_000))
+                    }
                     // Audius caller must see the throttle instead of selecting another discovery host.
                     if ((source == MusicSource.AUDIUS && response.code == 429) || attempt == maxAttempts - 1) return@withLock response
                 } else {
@@ -52,5 +62,33 @@ class ProviderRequestScheduler(
             throw lastFailure ?: IOException("Music retry budget exhausted")
         }
     }
+    /** Media requests use the same lane/cooldown as metadata, including response-body lifetime. */
+    suspend fun acquireMedia(source: MusicSource): () -> Unit {
+        val lane = lanes.getValue(source)
+        lane.media.acquire()
+        try {
+            while (true) {
+                val wait = lane.cooldown - clock.nowMs()
+                if (wait <= 0) break
+                sleep(wait)
+            }
+        } catch (error: Throwable) {
+            lane.media.release()
+            throw error
+        }
+        return { lane.media.release() }
+    }
+
+    /** Called while the media request owns the lane. Never rotate hosts on a throttle/denial. */
+    fun mediaResponse(source: MusicSource, code: Int, retryAfter: String?) {
+        if (code == 429 || code in 500..599) {
+            val lane = lanes.getValue(source)
+            synchronized(lane) {
+                lane.cooldown = maxOf(lane.cooldown, musicDeadline(clock.nowMs(),
+                    maxOf(1_000, retryAfterMs(retryAfter, clock.nowMs()) ?: 0)))
+            }
+        }
+    }
+
     private fun backoff(attempt: Int): Long = (1000L shl attempt).let { it + jitter(it).coerceAtLeast(0) }
 }

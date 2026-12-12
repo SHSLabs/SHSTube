@@ -39,6 +39,9 @@ class MusicLibraryTest {
             assertTrue(library.recentPlays.first().isEmpty())
             library.recordListening(track, "session", 0, 6000, 5000, false)
             library.recordListening(track, "session", 0, 7000, 6000, true)
+            // A delayed pause/ticker flush must not erase final-track completion or reduce totals.
+            library.recordListening(track, "session", 0, 6500, 5500, false)
+            assertTrue(library.recentPlays.first().single().completed)
             assertEquals(6000L, library.recentPlays.first().single().listenedMs)
             library.rememberSearch("private", MusicFilters(), false)
             assertTrue(library.recentSearches.first().isEmpty())

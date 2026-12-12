@@ -76,6 +76,9 @@ internal class DownloadEngine(
     /** Site extractor used to refresh expired or unsavable links of non-YouTube pages; null where unavailable. */
     private val universal: UniversalExtractor?,
     private val torrents: TorrentManager,
+    private val musicGate: MusicDownloadGate,
+    musicScheduler: com.shslabs.shstube.core.data.music.ProviderRequestScheduler,
+    musicHttp: com.shslabs.shstube.core.data.music.MusicMediaHttp,
 ) : DownloadManager {
 
     init { configureTransferBudget(context) }
@@ -102,7 +105,7 @@ internal class DownloadEngine(
     private val netDispatcher = Dispatchers.IO.limitedParallelism(TRANSFERS + 4)
     private val transfers = kotlinx.coroutines.sync.Semaphore(TransferBudget.transfers())
     private val mergeLock = Mutex()
-    private val transport = ParallelHttpDownloader(http, transfers, mergeLock, consume = { limiter.consume(it) })
+    private val transport = ParallelHttpDownloader(http, transfers, mergeLock, consume = { limiter.consume(it) }, musicScheduler = musicScheduler, musicHttp = musicHttp)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val scheduleLock = Mutex()
@@ -118,6 +121,7 @@ internal class DownloadEngine(
         started = true
         scope.launch { torrents.start() }
         scope.launch {
+            musicGate.reconcile()
             // Anything "running" when the process died is resumed.
             dao.byStatus(listOf(DownloadStatus.RUNNING, DownloadStatus.MERGING))
                 .filter { TorrentDownloadStore.torrentId(it.pageUrl) == null }.forEach {
@@ -165,6 +169,7 @@ internal class DownloadEngine(
     }
 
     private suspend fun enqueueLocked(request: DownloadRequest): Long {
+        val musicIntent = musicGate.validate(request)
         val s = settings.current()
         // Public Downloads is the default; fall back to app storage if this device/OS version won't let us write there.
         val root = File(s.downloadDir).apply { mkdirs() }.takeIf { it.canWrite() }
@@ -216,6 +221,7 @@ internal class DownloadEngine(
                 wifiOnly = request.wifiOnly,
             ),
         )
+        musicIntent?.let { musicGate.attach(it, id) }
         reschedule()
         return id
     }
@@ -354,6 +360,7 @@ internal class DownloadEngine(
             }
         }
         try {
+            entity = musicGate.prepareTask(entity)
             val target = File(entity.filePath)
             target.parentFile?.mkdirs()
             val saved = if (entity.slideImages != null) slideshow(entity, target)
@@ -371,11 +378,12 @@ internal class DownloadEngine(
                 finish(entity, File(entity.filePath), base)
             }
             // Songs get their cover, title and artist; the cover is kept so the Library shows it offline too.
-            val cover = if (entity.extractAudio || entity.mimeType.startsWith("audio/") || saved.extension == "mp3") {
+            val providerMusic = headersOf(entity).containsKey(MUSIC_INTENT_HEADER)
+            val cover = if (!providerMusic && (entity.extractAudio || entity.mimeType.startsWith("audio/") || saved.extension == "mp3")) {
                 withContext(Dispatchers.IO) { audio.tag(id, saved, entity.title, entity.thumbnail, headersOf(entity)) }
             } else null
             // Videos and photos carry QuickTube's description, site and tags too (songs got them with their cover above).
-            if (cover == null) withContext(Dispatchers.IO) { brand(saved, entity.title) }
+            if (cover == null && !providerMusic) withContext(Dispatchers.IO) { brand(saved, entity.title) }
             // YouTube videos get their captions beside them ("Title(720p).en.srt"), which any player can show. Not for cuts.
             if (!entity.extractAudio && saved.extension in setOf("mp4", "webm", "mkv") && entity.clipEndMs <= entity.clipStartMs && settings.current().saveSubtitles) {
                 entity.pageUrl?.takeIf { Urls.youtubeVideoId(it) != null }?.let { page -> withContext(Dispatchers.IO) { saveCaptions(page, saved) } }
@@ -392,7 +400,7 @@ internal class DownloadEngine(
                 audioTotalBytes = -1, audioDownloadedBytes = 0,
                 error = null,
             )
-            dao.update(done)
+            musicGate.completeTask(done)
             deleteParts(entity)
             scanSavedFile(saved, done.mimeType)
             notifier.completed(done.asModel())
@@ -624,6 +632,7 @@ internal class DownloadEngine(
     private suspend fun finish(e: DownloadEntity, target: File, base: String): File {
         val videoPart = File("$base.part")
         val audioPart = File("$base.audio.part")
+        if (headersOf(e).containsKey(MUSIC_INTENT_HEADER)) return moveFile(videoPart, target)
         val isPrivate = base != e.filePath
         val isHls = e.protocol == StreamProtocol.HLS
         // Intermediate results stay next to the parts; only the finished file is moved to the download folder.
@@ -768,6 +777,11 @@ internal class DownloadEngine(
      * current format is skipped (it couldn't be saved) and the partial files are discarded.
      */
     private suspend fun refreshUrls(e: DownloadEntity, compatibleOnly: Boolean): DownloadEntity? {
+        musicGate.refresh(e)?.let { updated ->
+            if (compatibleOnly) return null // No conversion or representation substitution for provider music.
+            dao.update(updated)
+            return updated
+        }
         val page = e.pageUrl ?: return null
         val headers = headersOf(e)
         var pageHeaders = emptyMap<String, String>()

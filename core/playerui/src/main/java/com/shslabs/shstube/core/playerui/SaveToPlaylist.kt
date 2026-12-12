@@ -1,111 +1,91 @@
 package com.shslabs.shstube.core.playerui
 
-import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shslabs.shstube.core.data.LocalPlaylistRepository
-import com.shslabs.shstube.core.designsystem.icon.QtIcons
-import com.shslabs.shstube.core.designsystem.pressable
-import com.shslabs.shstube.core.model.LocalPlaylist
+import com.shslabs.shstube.core.designsystem.QtDepth
+import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.model.MediaItem
+import com.shslabs.shstube.core.model.MusicTrack
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-/** "Save to playlist": the phone's [isMusic] playlists, or a new one, for [item]. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Legacy/video callers retain their original API. */
 @Composable
 fun SaveToPlaylistSheet(item: MediaItem, isMusic: Boolean, onDismiss: () -> Unit) {
-    val repo = koinInject<LocalPlaylistRepository>()
-    val lists by remember(repo, isMusic) { repo.playlists.map { l -> l.filter { it.isMusic == isMusic } } }.collectAsStateWithLifecycle(emptyList())
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var naming by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    fun addTo(id: Long, title: String) = scope.launch {
-        val added = repo.add(id, item)
-        Toast.makeText(context, if (added) "Saved to $title" else "Already in $title", Toast.LENGTH_SHORT).show()
-        onDismiss()
-    }
-    fun createAndAdd() = scope.launch {
-        val title = name.trim().ifBlank { if (isMusic) "My songs" else "My videos" }
-        addTo(repo.create(title, isMusic), title)
-    }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
-            Text("Save to playlist", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 24.dp, bottom = 8.dp))
-            if (naming) {
-                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        name, { name = it.take(60) }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Playlist name") },
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { createAndAdd() }),
-                    )
-                    TextButton(onClick = { createAndAdd() }) { Text("Create") }
-                }
-            } else PlaylistRow(null, "New playlist", null) { naming = true }
-            LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(lists, key = { it.id }) { p -> PlaylistRow(p, p.name, itemCount(p.count, isMusic)) { addTo(p.id, p.name) } }
-            }
-        }
-    }
+    val repository = koinInject<LocalPlaylistRepository>()
+    PlaylistSaveSheet(isMusic, { id -> repository.add(id, item) }, onDismiss)
 }
 
+/** Provider snapshots and bindings are saved by the existing atomic playlist operation. */
 @Composable
-private fun PlaylistRow(p: LocalPlaylist?, title: String, subtitle: String?, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().pressable(scaleDown = 0.98f, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-            val cover = p?.covers?.firstOrNull()
-            if (cover != null) coil3.compose.AsyncImage(cover, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            else Icon(if (p == null) QtIcons.Add else QtIcons.PlaylistPlay, null, tint = MaterialTheme.colorScheme.primary)
+fun SaveMusicToPlaylistSheet(track: MusicTrack, onDismiss: () -> Unit) {
+    val repository = koinInject<LocalPlaylistRepository>()
+    PlaylistSaveSheet(true, { id -> repository.addMusic(id, track) }, onDismiss)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaylistSaveSheet(isMusic: Boolean, add: suspend (Long) -> Boolean, onDismiss: () -> Unit) {
+    val repository = koinInject<LocalPlaylistRepository>()
+    val scope = rememberCoroutineScope()
+    val space = MaterialTheme.spacing
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var retry by remember { mutableStateOf(0) }
+    var name by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val lists by remember(repository, isMusic, retry) {
+        repository.playlists.map { lists -> loading = false; lists.filter { it.isMusic == isMusic } }
+            .catch { loading = false; error = "Saved playlists could not be read"; emit(emptyList()) }
+    }.collectAsStateWithLifecycle(emptyList())
+    fun save(id: Long?) {
+        if (busy || id == null && name.isBlank()) return
+        busy = true
+        scope.launch {
+            try {
+                val destination = id ?: repository.create(name.trim(), isMusic)
+                if (add(destination)) onDismiss() else error = "This recording is already in the playlist"
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = "The recording could not be saved to this playlist" }
+            finally { busy = false }
         }
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, tonalElevation = QtDepth.Elevation,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(space.lg), verticalArrangement = Arrangement.spacedBy(space.sm)) {
+            Text("Save to playlist", style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(name, { name = it.take(60) }, label = { Text("New playlist name") }, singleLine = true,
+                shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth(), enabled = !busy)
+            TextButton({ save(null) }, enabled = !busy && name.isNotBlank(), shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Create and save") }
+            if (loading) CircularProgressIndicator(Modifier.size(space.xxl))
+            if (!loading && lists.isEmpty() && error == null) Text("No playlists saved on this device", style = MaterialTheme.typography.bodyMedium)
+            error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                TextButton({ error = null; loading = true; retry++ }, shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Retry saved playlists") }
+            }
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                items(lists, key = { it.id }) { playlist ->
+                    Column(Modifier.fillMaxWidth().heightIn(min = space.xxxxxl).clickable(enabled = !busy) { save(playlist.id) }.padding(space.sm)) {
+                        Text(playlist.name, style = MaterialTheme.typography.titleSmall)
+                        Text(itemCount(playlist.count, isMusic), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (busy) Text("Saving recording", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
-
-/** "1 song", "12 videos". */
 internal fun itemCount(n: Int, music: Boolean) = "$n " + when { music && n == 1 -> "song"; music -> "songs"; n == 1 -> "video"; else -> "videos" }

@@ -157,12 +157,13 @@ fun MusicSearchScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(space.xs)) {
                     Text("Catalog results", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                     Text("${ui.resultCount} loaded entries · source variants stay separate", style = MonoTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Playback and downloads are coming in the next update.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Playback and downloads are checked against the selected source and recording rights.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             items(ui.visibleTracks, key = { "track:${it.key.encoded()}" }) { track ->
                 MusicSearchResultCard(track.title, track.key.source, track.playable.label(), track.artwork.firstOrNull()?.url,
                     track.credits.joinToString { it.name }, { onOpenTrack(track.key) })
+                com.shslabs.shstube.core.ui.LocalMusicTrackActions.current(track)
             }
             items(ui.visibleAlbums, key = { "album:${it.key.encoded()}" }) { album ->
                 MusicSearchResultCard(album.title, album.key.source, album.kind.label(), album.artwork.firstOrNull()?.url,

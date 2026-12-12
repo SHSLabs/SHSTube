@@ -147,9 +147,7 @@ internal fun MusicHome(actions: HomeActions) {
             verticalArrangement = Arrangement.spacedBy(space.xxl),
         ) {
             item(key = "local-playlists") { MyPlaylists(actions) }
-            item(key = "availability") {
-                Text("Provider catalog browsing only. Playback and downloads are coming in the next update.", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            item(key = "local-listening") { MusicLocalListening(actions) }
             if (ui.loading) item(key = "loading") { MusicState("Loading provider music", progress = true) }
             if (ui.stale) item(key = "offline-cache") {
                 Text("Offline or provider unavailable. Showing cached catalog metadata.", Modifier.padding(horizontal = space.lg), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -235,24 +233,30 @@ private fun MusicSectionContent(section: MusicSection, actions: HomeActions) {
 }
 
 @Composable
-private fun MusicHomeCard(label: String, onClick: () -> Unit, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun MusicHomeCard(label: String, onClick: () -> Unit, modifier: Modifier,
+    secondaryActions: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     OutlinedCard(
-        onClick = onClick, modifier = modifier.semantics { contentDescription = label },
+        modifier = modifier,
         shape = MaterialTheme.shapes.medium,
         border = androidx.compose.foundation.BorderStroke(QtDepth.Border, MaterialTheme.colorScheme.outline),
         elevation = CardDefaults.outlinedCardElevation(
             defaultElevation = QtDepth.Elevation, pressedElevation = QtDepth.Elevation,
             focusedElevation = QtDepth.Elevation, hoveredElevation = QtDepth.Elevation,
             draggedElevation = QtDepth.Elevation, disabledElevation = QtDepth.Elevation,
-        ), content = content,
-    )
+        ),
+    ) {
+        Column(Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.xxxxxl)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick), content = content)
+        secondaryActions()
+    }
 }
 
 @Composable
 private fun MusicTrackCard(track: MusicTrack, actions: HomeActions, modifier: Modifier = Modifier) {
     val space = MaterialTheme.spacing
     val cs = MaterialTheme.colorScheme
-    MusicHomeCard("Open track details for ${track.title}", { actions.openMusicTrack(track.key) }, modifier) {
+    MusicHomeCard("Open track details for ${track.title}", { actions.openMusicTrack(track.key) }, modifier,
+        secondaryActions = { com.shslabs.shstube.core.ui.LocalMusicTrackActions.current(track) }) {
         MusicArtwork(track.artwork.firstOrNull()?.url, track.title, Modifier.fillMaxWidth().aspectRatio(1f))
         Column(Modifier.padding(space.md), verticalArrangement = Arrangement.spacedBy(space.xs)) {
             Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -264,7 +268,6 @@ private fun MusicTrackCard(track: MusicTrack, actions: HomeActions, modifier: Mo
                 overflow = TextOverflow.Ellipsis,
             )
             Text("${track.key.source.displayName} · ${track.playable.displayName}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-            Text("Playback and downloads unavailable in this update", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -332,6 +335,49 @@ private fun MyPlaylists(actions: HomeActions) {
             }
             items(lists, key = { it.id }) { playlist -> MusicPlaylistCard(playlist, size, actions) }
         }
+    }
+}
+
+@Composable
+private fun MusicLocalListening(actions: HomeActions) {
+    val library = koinInject<com.shslabs.shstube.core.data.music.MusicLibraryRepository>()
+    var error by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableStateOf(0) }
+    var favoritesLoading by remember { mutableStateOf(true) }
+    var recentLoading by remember { mutableStateOf(true) }
+    val favorites by remember(library, retry) {
+        library.favorites.onStart { favoritesLoading = true }
+            .map { favoritesLoading = false; it }
+            .catch { favoritesLoading = false; error = "Favorites could not be read from this device"; emit(emptyList()) }
+    }.collectAsStateWithLifecycle(emptyList())
+    val recent by remember(library, retry) {
+        library.recentPlays.onStart { recentLoading = true }
+            .map { recentLoading = false; it }
+            .catch { recentLoading = false; error = "Listening history could not be read from this device"; emit(emptyList()) }
+    }.collectAsStateWithLifecycle(emptyList())
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val space = MaterialTheme.spacing
+    Column(Modifier.fillMaxWidth().padding(horizontal = space.lg), verticalArrangement = Arrangement.spacedBy(space.sm)) {
+        error?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            TextButton({ error = null; retry++ }, shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Retry saved music") }
+        }
+        Text("Favorites", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        if (favoritesLoading) Text("Loading favorites", style = MaterialTheme.typography.bodySmall)
+        if (!favoritesLoading && error == null && favorites.isEmpty()) Text("No favorite recordings saved on this device", style = MaterialTheme.typography.bodyMedium)
+        favorites.forEach { track -> TextButton({ actions.openMusicTrack(track.key) }, shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text(track.title) } }
+        Text("Recently listened", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        if (recentLoading) Text("Loading listening history", style = MaterialTheme.typography.bodySmall)
+        if (!recentLoading && error == null && recent.isEmpty()) Text("No confirmed listening history on this device", style = MaterialTheme.typography.bodyMedium)
+        recent.distinctBy { it.track.key }.take(20).forEach { play -> TextButton({ actions.openMusicTrack(play.track.key) }, shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text(play.track.title) } }
+        if (recent.isNotEmpty()) TextButton({ scope.launch {
+            try { library.clearHistory() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = "Listening history could not be cleared" }
+        } }, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Clear music listening history") }
     }
 }
 

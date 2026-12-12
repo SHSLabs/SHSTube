@@ -8,7 +8,8 @@ import com.shslabs.shstube.core.database.asModel
 import com.shslabs.shstube.core.model.SavedVideo
 import kotlinx.coroutines.flow.map
 
-internal class PlaybackHistoryRepositoryImpl(private val dao: PlayHistoryDao) : PlaybackHistoryRepository {
+internal class PlaybackHistoryRepositoryImpl(private val dao: PlayHistoryDao, private val music: com.shslabs.shstube.core.database.MusicDao? = null,
+    private val musicHistory: com.shslabs.shstube.core.data.music.MusicHistoryBoundary = com.shslabs.shstube.core.data.music.MusicHistoryBoundary()) : PlaybackHistoryRepository {
     override val entries = dao.observe().map { list -> list.map { it.asModel() } }
 
     override suspend fun all() = dao.all().map { it.asModel() }
@@ -29,7 +30,9 @@ internal class PlaybackHistoryRepositoryImpl(private val dao: PlayHistoryDao) : 
         if (old == null) dao.trim(PlaybackHistoryRepository.MAX_ENTRIES)
     }
 
-    override suspend fun clear() = dao.clear()
+    override suspend fun clear() {
+        musicHistory.clear(System.currentTimeMillis()) { music?.clearMusicHistory(); dao.clear() }
+    }
     override suspend fun remove(keys: List<String>) = dao.delete(keys)
 }
 

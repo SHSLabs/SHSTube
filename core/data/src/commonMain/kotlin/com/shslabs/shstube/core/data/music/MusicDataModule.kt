@@ -9,6 +9,9 @@ import org.koin.dsl.module
 internal val musicDataModule = module {
     single<MusicClock> { systemMusicClock }
     single { ProviderRequestScheduler(get()) }
+    single { MusicMediaHttp(get()) }
+    single { MusicHistoryBoundary() }
+    single { MusicLocalFiles(get(), get()) }
     single { MusicRightsPolicy() }
     single<MusicHttpTransport>(named("musicHttp")) {
         // OkHttpMusicTransport removes interceptors/cookies/authenticators and validates each redirect/DNS result.
@@ -23,5 +26,5 @@ internal val musicDataModule = module {
     single<MusicMetadataEnricher> { MusicBrainzClient(get(), get(), get()) }
     single<MusicArtworkEnricher> { CoverArtClient(get(), get()) }
     single<MusicRepository> { MusicRepositoryImpl(listOf(get<AudiusProvider>(), get<ArchiveProvider>()), get(), get(), get(), get(), get()) }
-    single<MusicLibraryRepository> { MusicLibraryRepositoryImpl(get(), get(), get()) }
+    single<MusicLibraryRepository> { MusicLibraryRepositoryImpl(get(), get(), get(), get()) }
 }

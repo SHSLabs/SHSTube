@@ -47,6 +47,7 @@ import com.shslabs.shstube.core.designsystem.PillButton
 import com.shslabs.shstube.core.designsystem.QtIconButton
 import com.shslabs.shstube.core.designsystem.QtTopBar
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
+import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.designsystem.pressable
 import com.shslabs.shstube.core.download.DownloadManager
 import com.shslabs.shstube.core.model.DeletedDownload
@@ -57,6 +58,7 @@ import com.shslabs.shstube.core.ui.ConfirmDialog
 import com.shslabs.shstube.core.ui.EmptyBox
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,45 +82,74 @@ class DeletedHistoryViewModel(
     private val library: LibraryRepository,
     private val media: MediaRepository,
     private val downloads: DownloadManager,
+    private val musicDownloads: com.shslabs.shstube.core.download.MusicDownloadCoordinator,
 ) : ViewModel() {
+    val error = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
     /** Everything downloaded that is no longer on the device, minus what has been downloaded again since. */
     val items = combine(library.deletedHistory, library.downloads) { deleted, downloads ->
         val back = downloads.filter { it.status != DownloadStatus.COMPLETED || File(it.filePath).exists() }
             .mapNotNullTo(HashSet()) { d -> d.pageUrl?.let { it to d.quality } }
         deleted.filter { it.pageUrl == null || (it.pageUrl to it.quality) !in back }
-    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.IO).catch { failure ->
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+        error.value = "Deleted-download history could not be read. Reopen this screen to try again."
+        emit(emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         // Files deleted outside QuickTube (another app, a file manager) count as deleted downloads too.
-        viewModelScope.launch { library.archiveMissing() }
+        viewModelScope.launch {
+            try { library.archiveMissing() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { error.value = "Missing downloads could not be checked. Reopen this screen to try again." }
+        }
     }
 
     /** A download with no page to go back to: queue its saved file link again. */
     fun downloadLink(d: DeletedDownload, done: (Boolean) -> Unit) = viewModelScope.launch {
         val ext = d.url.substringBefore('?').substringAfterLast('.', "").takeIf { it.length in 2..4 }
             ?: if (d.mimeType.startsWith("audio")) "m4a" else "mp4"
-        val ok = runCatching {
+        val ok = try {
             downloads.enqueue(
                 DownloadRequest(
                     title = d.title, url = d.url, ext = ext, mimeType = d.mimeType, thumbnail = d.thumbnail, quality = d.quality,
                     durationSec = d.durationSec,
                 ),
             )
-        }.isSuccess
-        if (ok) library.removeDeletedHistory(listOf(d.id))
+            library.removeDeletedHistory(listOf(d.id))
+            true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
         done(ok)
     }
 
-    fun clear(ids: List<Long>) = viewModelScope.launch { library.removeDeletedHistory(ids) }
+    fun downloadOne(d: DeletedDownload, legacy: () -> Unit, done: (Boolean) -> Unit) = viewModelScope.launch {
+        try {
+            if (musicDownloads.enqueueDeleted(d.id)) { library.removeDeletedHistory(listOf(d.id)); done(true) }
+            else legacy()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { done(false) }
+    }
+
+    fun clear(ids: List<Long>) = viewModelScope.launch {
+        error.value = null
+        try { library.removeDeletedHistory(ids) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { error.value = "Deleted-download history could not be cleared. Try again." }
+    }
 
     /** Re-queues the files; YouTube & co. get fresh links in the same quality, other sites reuse the saved link. */
     fun downloadAgain(list: List<DeletedDownload>, done: (Int) -> Unit) = viewModelScope.launch {
+        error.value = null
         var ok = 0
         list.forEach { d ->
             if (!d.hasDownloadableSource()) return@forEach
-            val queued = runCatching {
+            val queued = try {
+                val providerHandled = musicDownloads.enqueueDeleted(d.id)
                 val page = d.pageUrl
-                if (page != null && media.linkKind(page) == ItemKind.VIDEO) {
+                if (providerHandled) Unit
+                else if (page != null && media.linkKind(page) == ItemKind.VIDEO) {
                     val details = media.details(page, forceRefresh = true)
                     val height = d.quality?.removeSuffix("p")?.toIntOrNull()
                     val wantAudio = d.mimeType.startsWith("audio")
@@ -142,9 +173,13 @@ class DeletedHistoryViewModel(
                         ),
                     )
                 }
-            }.isSuccess
-            if (queued) { ok++; library.removeDeletedHistory(listOf(d.id)) }
+                library.removeDeletedHistory(listOf(d.id))
+                true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            if (queued) ok++
         }
+        if (ok < list.size) error.value = "${list.size - ok} downloads were not queued. Current recording rights, source access, or device storage may prevent them."
         done(ok)
     }
 }
@@ -157,6 +192,7 @@ private val dayFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 fun DeletedHistoryScreen(onBack: () -> Unit) {
     val vm = koinViewModel<DeletedHistoryViewModel>()
     val items by vm.items.collectAsStateWithLifecycle()
+    val error by vm.error.collectAsStateWithLifecycle()
     val sheet = koinInject<DownloadSheetController>()
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var confirm by remember { mutableStateOf(false) }
@@ -169,8 +205,10 @@ fun DeletedHistoryScreen(onBack: () -> Unit) {
     fun downloadAgain(d: DeletedDownload) {
         val page = d.pageUrl
         // Back to the page it came from, for a fresh link in any quality; the saved link only when there's no page.
-        if (page != null) sheet.open(page)
-        else vm.downloadLink(d) { ok -> Toast.makeText(context, if (ok) "Added to downloads" else "Couldn't download", Toast.LENGTH_SHORT).show() }
+        vm.downloadOne(d, legacy = {
+            if (page != null) sheet.open(page)
+            else vm.downloadLink(d) { ok -> Toast.makeText(context, if (ok) "Added to downloads" else "Couldn't download", Toast.LENGTH_SHORT).show() }
+        }, done = { ok -> Toast.makeText(context, if (ok) "Added to downloads" else "Download could not be queued. Check current recording rights, source access, or device storage.", Toast.LENGTH_SHORT).show() })
     }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -186,7 +224,11 @@ fun DeletedHistoryScreen(onBack: () -> Unit) {
                     QtIconButton(QtIcons.DeleteSweep, "Clear history", { confirm = true })
                 }
             }
-            if (items.isEmpty()) EmptyBox("No deleted downloads", "Downloads that are deleted from this phone show up here so you can get them back", icon = QtIcons.History)
+            error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg))
+            }
+            if (items.isEmpty() && error == null) EmptyBox("No deleted downloads", "Downloads that are deleted from this phone show up here so you can get them back", icon = QtIcons.History)
             else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp)) {
                 items.groupBy { dayFormat.format(Date(it.deletedAt)) }.forEach { (day, list) ->
                     item(key = "h$day") {

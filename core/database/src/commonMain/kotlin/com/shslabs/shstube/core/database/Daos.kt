@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DownloadDao {
+    @Query("SELECT * FROM downloads WHERE headers LIKE '%\"X-SHS-Music-Intent\":\"' || :intent || '\"%' ORDER BY id DESC LIMIT 1")
+    suspend fun musicIntent(intent: String): DownloadEntity?
+
     @Query("SELECT * FROM downloads WHERE deletedAt = 0 ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<DownloadEntity>>
 
@@ -151,6 +154,17 @@ interface DeletedHistoryDao {
 
     @Insert
     suspend fun insertAll(items: List<DeletedHistoryEntity>)
+
+    @Insert suspend fun insertOne(item: DeletedHistoryEntity): Long
+    @Query("UPDATE music_download_links SET deletedHistoryId = :historyId WHERE downloadId = :downloadId")
+    suspend fun retainMusicLink(downloadId: Long, historyId: Long)
+    @androidx.room.Transaction
+    suspend fun archiveDownload(download: DownloadEntity, now: Long) {
+        val id = insertOne(DeletedHistoryEntity(title = download.title, pageUrl = download.pageUrl, url = download.url,
+            thumbnail = download.thumbnail, mimeType = download.mimeType, quality = download.quality,
+            sizeBytes = download.totalBytes, durationSec = download.durationSec, deletedAt = now))
+        retainMusicLink(download.id, id)
+    }
 
     @Query("DELETE FROM deleted_history WHERE id IN (:ids)")
     suspend fun delete(ids: List<Long>)

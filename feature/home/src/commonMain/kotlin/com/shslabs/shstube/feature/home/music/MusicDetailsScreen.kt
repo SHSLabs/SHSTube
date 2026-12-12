@@ -119,7 +119,7 @@ private fun MusicTrackDetails(track: MusicTrack, onOpenArtist: (MusicKey) -> Uni
         }
     }
     track.album?.let { album -> TextButton(shape = MaterialTheme.shapes.medium, onClick = { onOpenAlbum(album) }, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Open linked release or source item") } }
-    MusicUnavailableActions()
+    com.shslabs.shstube.core.ui.LocalMusicTrackActions.current(track)
     Text("Catalog facts", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
     if (track.facets.isEmpty()) Text("No genre, language, country, or year facts were supplied by the provider.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     track.facets.forEach { MusicFactRow(it, onOpenSource) }
