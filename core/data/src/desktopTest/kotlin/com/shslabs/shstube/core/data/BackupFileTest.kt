@@ -29,14 +29,6 @@ class BackupFileTest {
     }
 
     @Test
-    fun assistantCredentialsAreNotExportedOrImported() {
-        val settings = AppSettings()
-        val exported = BackupFile.encode(BackupFile(settings = BackupFile.settingsOf(settings)))
-        assertFalse(exported.contains("assistantApiKey"))
-        assertEquals(settings, BackupFile.applySettings(settings, mapOf("assistantApiKey" to "ignored-test-key")))
-    }
-
-    @Test
     fun settingsApplyAndIgnoreJunk() {
         val s = BackupFile.applySettings(AppSettings(), mapOf("themeMode" to "DARK", "playbackSpeed" to "1.25", "videoEndMode" to "nonsense", "sponsorBlock" to "false"))
         assertEquals(ThemeMode.DARK, s.themeMode)

@@ -18,14 +18,6 @@ val localProps = Properties().apply {
 }
 fun secret(name: String): String? = System.getenv(name) ?: localProps.getProperty(name)
 
-// No credential is committed. Missing configuration produces an unavailable assistant, not a setup screen.
-val assistantKey = providers.environmentVariable("SHSTUBE_ASSISTANT_KEY").orNull?.takeIf { it.isNotBlank() }
-    ?: localProps.getProperty("assistant.api.key")?.takeIf { it.isNotBlank() }
-require(assistantKey == null || assistantKey.all { it in '!'..'~' }) {
-    "Assistant build credential must be a single printable ASCII token without whitespace."
-}
-val assistantKeyLiteral = assistantKey?.let { "\"${it.replace("\\", "\\\\").replace("\"", "\\\"")}\"" } ?: "null"
-
 android {
     namespace = "com.shslabs.shstube"
 
@@ -61,7 +53,6 @@ android {
             ?: "https://api.github.com/repos/shslabs/SHSTube/releases/latest"
         buildConfigField("String", "UPDATE_API_URL", "\"$updateUrl\"")
         buildConfigField("boolean", "UPDATE_URL_OVERRIDDEN", "${project.hasProperty("updateApiUrl")}")
-        buildConfigField("String", "ASSISTANT_API_KEY", assistantKeyLiteral)
         // Keep native torrent support available on phones and x86 emulators.
         ndk { abiFilters += setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
     }
@@ -146,7 +137,6 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.coil.video)
-    implementation(libs.okhttp)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

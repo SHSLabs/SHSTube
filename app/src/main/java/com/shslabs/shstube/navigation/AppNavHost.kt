@@ -8,25 +8,12 @@ import com.shslabs.shstube.core.designsystem.LocalBottomBarHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import com.shslabs.shstube.core.data.AssistantIdentity
-import com.shslabs.shstube.core.designsystem.QtDepth
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -87,7 +74,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import com.shslabs.shstube.feature.settings.AboutScreen
-import com.shslabs.shstube.feature.settings.AssistantScreen
 import com.shslabs.shstube.feature.settings.MeScreen
 import com.shslabs.shstube.feature.settings.DownloadSettingsScreen
 import com.shslabs.shstube.feature.settings.NotificationSettingsScreen
@@ -228,8 +214,8 @@ fun AppNavHost(nav: NavHostController) {
     )
     Box(Modifier.weight(1f).fillMaxHeight().imePadding()) {
         val spacing = MaterialTheme.spacing
-        // Reserve a lane for the persistent assistant above navigation and playback controls. Screen actions
-        // (including the chat composer and browser toolbar) stay above it instead of being covered by a FAB.
+        // Reserve a lane above navigation and playback controls so screen actions (including the browser
+        // toolbar) stay above them instead of being covered by a FAB.
         val bottomControlsHeight = maxOf(overlayHeight, navBar)
         val contentBottom = bottomControlsHeight + spacing.xxxxxl + spacing.lg + spacing.lg
         CompositionLocalProvider(
@@ -394,7 +380,6 @@ fun AppNavHost(nav: NavHostController) {
                         appManager = { nav.navigate(AppManagerRoute) },
                         region = { nav.navigate(LanguageRoute) },
                         about = { nav.navigate(AboutRoute) },
-                        assistant = { nav.navigate(AssistantRoute) { launchSingleTop = true } },
                     ),
                 )
             }
@@ -403,9 +388,6 @@ fun AppNavHost(nav: NavHostController) {
                 popEnterTransition = QtTransitions.tabEnter, popExitTransition = QtTransitions.tabExit,
             ) {
                 MeScreen()
-            }
-            composable<AssistantRoute> {
-                AssistantScreen(onBack = { nav.popBackStack() })
             }
             composable<DownloadSettingsRoute> { DownloadSettingsScreen(nav::popBackStack) }
             composable<PlayerSettingsRoute> { PlayerSettingsScreen(nav::popBackStack) }
@@ -581,31 +563,6 @@ fun AppNavHost(nav: NavHostController) {
             if (onTab && !barHidden.value && !rail) {
                 FloatingNavBar(tabs, selectedTab, onSelect = { selectTab(it) }, badges = mapOf(1 to activeCount))
             } else if (miniVisible) Spacer(Modifier.navigationBarsPadding().height(MaterialTheme.spacing.sm))
-        }
-        Surface(
-            onClick = {
-                if (dest?.hasRoute(AssistantRoute::class) != true) {
-                    // Reuse the existing chat destination and its draft rather than stacking copies.
-                    if (!nav.popBackStack<AssistantRoute>(inclusive = false)) {
-                        nav.navigate(AssistantRoute) { launchSingleTop = true }
-                    }
-                }
-            },
-            modifier = Modifier.align(AbsoluteAlignment.BottomRight)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(start = spacing.lg, end = spacing.lg, bottom = bottomControlsHeight + spacing.lg)
-                .size(spacing.xxxxxl)
-                .semantics { contentDescription = "Open ${AssistantIdentity.NAME}" },
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            border = BorderStroke(QtDepth.Border, MaterialTheme.colorScheme.outline),
-            tonalElevation = QtDepth.Elevation,
-            shadowElevation = QtDepth.Elevation,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(QtIcons.HeadsetMic, contentDescription = null, modifier = Modifier.size(spacing.xxl))
-            }
         }
     }
     }
