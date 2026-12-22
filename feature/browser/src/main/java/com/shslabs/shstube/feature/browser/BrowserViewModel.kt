@@ -218,10 +218,13 @@ class BrowserViewModel(
         val started = System.currentTimeMillis()
         var post = instagram.read(url)
         if (post == null && allowPageFetch && instagramPageAttempts.add(url)) {
+            post = InstagramReader.postPageUrl(url)?.let { page ->
+                pageFetch?.invoke(page)?.let { html -> withContext(Dispatchers.Default) { InstagramReader.parsePostPage(url, html) } }
+            }
             val api = InstagramReader.requestApiUrl(url)
-            post = if (api != null) apiFetch?.invoke(api, InstagramReader.API_HEADERS)?.let { json ->
+            if (post == null && api != null) post = apiFetch?.invoke(api, InstagramReader.API_HEADERS)?.let { json ->
                 withContext(Dispatchers.Default) { InstagramReader.parseApi(json, InstagramReader.storyId(url)) }
-            } else null
+            }
             if (post == null) post = InstagramReader.requestEmbedUrl(url)?.let { embed ->
                 pageFetch?.invoke(embed)?.let { html -> withContext(Dispatchers.Default) { InstagramReader.parseEmbed(html) } }
             }

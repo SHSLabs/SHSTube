@@ -51,7 +51,24 @@ class InstagramFetcherTest {
         val fetcher = InstagramFetcher(http, session)
         assertNull(fetcher.read(url))
         assertNull(fetcher.read(url))
-        assertEquals(2, requests.get())
+        assertEquals(3, requests.get()) // API, canonical page, embed
+        assertNull(fetcher.read(url, refresh = true))
+        assertEquals(6, requests.get())
+    }
+
+    @Test fun publicPageMatchesRequestedProductBeforeBuildingCarousel() = runBlocking {
+        val id = InstagramReader.mediaId("ABCDE")
+        val html = """<script type="application/json" data-sjs>{"require":[{"pk":"1","video_versions":[{"url":"https://cdn.example/other.mp4"}]},
+            {"pk":"$id","carousel_media":[{"media_type":1,"image_versions2":{"candidates":[{"url":"https://cdn.example/small.jpg","width":64,"height":64},{"url":"https://cdn.example/photo.jpg","width":800,"height":800}]}},
+            {"media_type":2,"video_versions":[{"url":"https://cdn.example/video.mp4","width":720,"height":1280}]}]}]}</script>"""
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            assertEquals("/reel/ABCDE/", chain.request().url.encodedPath)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(html.toResponseBody()).build()
+        }.build()
+        val fetcher = InstagramFetcher(http, object : InstagramSession { override fun headersFor(url: String) = emptyMap<String, String>() })
+        assertEquals(listOf("https://cdn.example/photo.jpg", "https://cdn.example/video.mp4"), fetcher.read(url)?.items?.map { it.url })
+        assertNull(InstagramReader.parsePostPage(url, html.replace(id, "99")))
+        assertNull(InstagramReader.parseEmbed("""{"contextJSON":"${"x".repeat(150000)}"}"""))
     }
 
     @Test

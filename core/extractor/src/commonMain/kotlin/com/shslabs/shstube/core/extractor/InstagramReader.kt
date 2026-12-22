@@ -49,7 +49,8 @@ data class InstagramPost(
 object InstagramReader {
     private val POST = Regex("""/(?:[A-Za-z0-9_.]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]{5,})/?""")
     private val STORY = Regex("""/stories/[A-Za-z0-9_.]+/([0-9]+)/?""")
-    private val CONTEXT = Regex(""""contextJSON"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    // Possessive matching avoids a Java regex stack frame for every byte of a large post.
+    private val CONTEXT = Regex(""""contextJSON"\s*:\s*"((?:[^"\\]++|\\.)*+)"""")
     private val IMG = Regex("""<img[^>]*class="EmbeddedMediaImage"[^>]*>""")
     private val SRCSET = Regex("""srcset="([^"]+)"""")
     private val SRC = Regex("""\ssrc="([^"]+)"""")
@@ -88,6 +89,42 @@ object InstagramReader {
 
     /** Stories have no supported embed endpoint. */
     fun requestEmbedUrl(url: String): String? = shortcode(url)?.let(::embedUrl)
+
+    fun postPageUrl(url: String): String? = shortcode(url)?.let { code ->
+        val path = permalinkPath(url)!!.trimEnd('/').substringBeforeLast('/').substringAfterLast('/')
+        "https://www.instagram.com/${if (path == "reels") "reel" else path}/$code/"
+    }
+
+    /** As in InstaDownload's tryPostPage: match the requested product before reading children.
+     * A page may contain unrelated recommendations, avatars and an Open Graph poster. */
+    fun parsePostPage(url: String, html: String): InstagramPost? {
+        val code = shortcode(url) ?: return null
+        val expected = mediaId(code)
+        fun find(value: Any?, depth: Int): InstagramPost? {
+            if (depth > 40) return null
+            when (value) {
+                is JSONObject -> {
+                    val id = value.text("pk") ?: value.text("id")?.substringBefore('_')
+                    val short = value.text("shortcode") ?: value.text("code")
+                    if ((id == expected && (short == null || short == code)) || (id == null && short == code)) {
+                        fromMedia(value)?.let { post ->
+                            if (!isVideoPermalink(url) || post.items.any { it.isVideo }) return post
+                        }
+                    }
+                    value.keys().forEach { key -> find(value.opt(key), depth + 1)?.let { return it } }
+                }
+                is JSONArray -> for (index in 0 until value.length()) find(value.opt(index), depth + 1)?.let { return it }
+            }
+            return null
+        }
+        for (match in JSON_SCRIPT.findAll(html)) {
+            val json = match.groupValues[1]
+            if (expected !in json && code !in json) continue
+            val payload = runCatching { JSONObject(json) }.getOrNull() ?: continue
+            find(payload, 0)?.let { return it }
+        }
+        return null
+    }
 
     /** Instagram's public web app id; the API answers only requests that name it. */
     val API_HEADERS = mapOf("X-IG-App-ID" to "936619743392459", "X-Requested-With" to "XMLHttpRequest")

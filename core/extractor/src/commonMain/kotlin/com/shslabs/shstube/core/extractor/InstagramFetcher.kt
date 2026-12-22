@@ -32,10 +32,10 @@ class InstagramFetcher(
     private data class Key(val api: String, val headers: Map<String, String>, val videoOnly: Boolean)
     private val reads = RequestCache<Key, InstagramPost?>(20)
 
-    suspend fun read(url: String): InstagramPost? {
+    suspend fun read(url: String, refresh: Boolean = false): InstagramPost? {
         val api = InstagramReader.requestApiUrl(url) ?: return null
         val key = Key(api, session.headersFor(api).toMap(), InstagramReader.isVideoPermalink(url))
-        return reads.get(key, ttlMillis = { if (it == null) 30_000 else 120_000 }) {
+        return reads.get(key, forceRefresh = refresh, ttlMillis = { if (it == null) 5_000 else 120_000 }) {
             withContext(Dispatchers.IO) {
                 val started = System.currentTimeMillis()
                 val csrf = key.headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value
@@ -45,8 +45,13 @@ class InstagramFetcher(
                         "Accept" to "application/json", "Referer" to url, "Origin" to "https://www.instagram.com",
                     )
                 fun matchesPermalink(post: InstagramPost) = !key.videoOnly || post.items.any { it.isVideo }
-                val post = get(api, apiHeaders)?.let { InstagramReader.parseApi(it, InstagramReader.storyId(url)) }
+                suspend fun apiPost() = get(api, apiHeaders)?.let { InstagramReader.parseApi(it, InstagramReader.storyId(url)) }
                     ?.takeIf(::matchesPermalink)
+                suspend fun publicPost() = InstagramReader.postPageUrl(url)?.let { page ->
+                    get(page, session.headersFor(page) + ("Accept" to "text/html"))?.let { InstagramReader.parsePostPage(url, it) }
+                }
+                val signedIn = key.headers.any { (k, v) -> k.equals("Cookie", true) && "sessionid=" in v }
+                val post = (if (signedIn) apiPost() ?: publicPost() else publicPost() ?: apiPost())
                     ?: InstagramReader.requestEmbedUrl(url)?.let { embed ->
                         get(embed, session.headersFor(embed) + mapOf("Referer" to url, "Accept" to "text/html"))
                             ?.let(InstagramReader::parseEmbed)?.takeIf(::matchesPermalink)

@@ -59,7 +59,7 @@ class LinkResolver(
         fun timing(stage: String) = com.shslabs.shstube.core.common.QtLog.i("SheetTiming", "$stage at ${System.currentTimeMillis() - started} ms")
         // Instagram's post reader keeps photos/carousel identity; use the site engine on API/schema misses.
         if (com.shslabs.shstube.core.extractor.InstagramReader.isSupportedUrl(url)) {
-            val post = instagram.read(url)
+            val post = instagram.read(url, refresh = true)
             timing("instagram (${post?.items?.size ?: 0} items)")
             if (post != null) {
                 val target = post.sheetTarget(url, instagram)
