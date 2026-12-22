@@ -164,7 +164,10 @@ class VideoViewModel(
         val item = OnlineVideo.resolvedItem(
             d, quality = _quality.value.removeSuffix("p").toIntOrNull(), audioOnly = audioOnly,
             at = at, subtitleUri = _caption.value?.url,
-        ) ?: return
+        ) ?: run {
+            _details.value = LoadState.Error("No playable video stream was returned. Retry to refresh the available formats.")
+            return
+        }
         if (replaceCurrent) {
             val current = player.state.value.current ?: return
             if (!current.id.startsWith("web:") || !sameVideo(current.historyKey ?: current.id.removePrefix("web:"), d.item.url)) return

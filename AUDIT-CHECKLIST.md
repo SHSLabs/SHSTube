@@ -174,6 +174,12 @@ G dependency: paste → DownloadSheet/LinkResolver → InstagramFetcher.read onl
 |Cache cleaner|BROKEN|L Free up space → storageClean, Music cache → clearMetadataCache; verify no downloaded files lost.|
 |Crash logs|BROKEN|L Crash log → read/delete last-crash.txt; needs real uncaught trace.|
 
+## Repair evidence (device verdicts still open)
+
+* S/M: PlayerController.play marks pending before connecting; PlayerScreen displays progress or the rejected request; AppNavHost surfaces connection errors even without a current item. PlaybackService defers unrelated audio dependencies, sets the delegate icon and keeps split audio/captions with scoped headers. Optional application coroutines no longer take down the process on an uncaught failure. This does not identify the original crash.
+* Downloads → Listen and open now share validation and only navigate after play dispatch. DownloadTask.toPlayItem supplies the exact local URI even for tracks linked to a catalog. Selected audio reads embedded tags and FileThumb tries embedded cover art on IO.
+* N/Y: partial NewPipe results now consult yt-dlp and preserve metadata. VideoDetails.videoStream handles out-of-band split heights, paired audio, live manifests and per-option safe headers for watch and service queues. Null selection surfaces Retry. `ytd-ref` clone completed at `d725d5c`; verified upstream YoutubeDL.kt initPython and execute/ProcessBuilder against the published source.
+
 ## JD device test
 
 For the restored catalog: Music → Providers → Search, then Search source on an Audius or Archive shelf. Open track, artist and album cards and refresh. Switch to Library without losing saved entries.

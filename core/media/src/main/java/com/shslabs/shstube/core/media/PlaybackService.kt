@@ -79,8 +79,8 @@ class PlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
         // Songs queued by page address get their stream when the player reaches them (see OnlineAudio).
         onlineAudio = OnlineAudioResolver(
-            org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicLocalFiles::class.java),
-            org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.SettingsRepository::class.java),
+            { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicLocalFiles::class.java) },
+            { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.SettingsRepository::class.java) },
         ) { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java) }
         val legacyDataSource = ResolvingDataSource.Factory(
             DefaultDataSource.Factory(this, ChunkedHttpDataSource.Factory(http)), onlineAudio,
@@ -261,21 +261,21 @@ class PlaybackService : MediaSessionService() {
         override fun getSupportedTypes() = delegate.supportedTypes
 
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-            BrowserPlaybackDataSource.forItem(this@PlaybackService, mediaItem)?.let { browserSource ->
-                return DefaultMediaSourceFactory(browserSource, LongMp4ExtractorsFactory(this@PlaybackService))
-                    .createMediaSource(mediaItem)
-            }
             OnlineVideo.pageUrl(checkNotNull(mediaItem.localConfiguration).uri)?.let { page ->
                 return OnlineVideoSource(mediaItem, page, this) {
                     org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java)
                 }
             }
+            // Extracted streams can require the same request context as a browser source. Keep
+            // split audio and captions attached when the primary video also has HTTP headers.
+            val scoped = BrowserPlaybackDataSource.forItem(this@PlaybackService, mediaItem)
+            val factory = scoped?.let { DefaultMediaSourceFactory(it, LongMp4ExtractorsFactory(this@PlaybackService)) } ?: delegate
             val audio = mediaItem.requestMetadata.extras?.getString(EXTRA_AUDIO_URI)
-            if (audio.isNullOrBlank()) return delegate.createMediaSource(mediaItem)
-            val progressive = ProgressiveMediaSource.Factory(dataSource)
+            if (audio.isNullOrBlank()) return factory.createMediaSource(mediaItem)
+            val progressive = ProgressiveMediaSource.Factory(scoped ?: dataSource)
             // The default factory keeps the item's caption tracks (YouTube plays video and audio as separate streams).
             val video = if (mediaItem.localConfiguration?.subtitleConfigurations.isNullOrEmpty()) progressive.createMediaSource(mediaItem)
-            else delegate.createMediaSource(mediaItem)
+            else factory.createMediaSource(mediaItem)
             val audioSource = progressive.createMediaSource(MediaItem.fromUri(Uri.parse(audio)))
             return MergingMediaSource(true, video, audioSource)
         }

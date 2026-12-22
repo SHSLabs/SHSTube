@@ -36,7 +36,21 @@ internal class MediaRepositoryImpl(
                 extractor.details(key).let { it.copy(related = it.related.distinctBy { item -> item.url }) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                fromUniversal(key, forceRefresh) ?: throw e
+                return@get fromUniversal(key, forceRefresh) ?: throw e
+            }.let { details ->
+                if (details.videoStream() != null || details.item.isLive || com.shslabs.shstube.core.common.Urls.youtubeVideoId(key) == null) details
+                else {
+                    // StreamInfo may succeed with audio/metadata alone. Keep its metadata and
+                    // captions if the site engine can fill in the missing playback formats.
+                    val alternate = try { fromUniversal(key, forceRefresh) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                    if (alternate?.videoStream() == null) details else details.copy(
+                        playbackUrl = alternate.playbackUrl, playbackMime = alternate.playbackMime,
+                        audioPlaybackUrl = alternate.audioPlaybackUrl ?: details.audioPlaybackUrl,
+                        options = (alternate.options + details.options).distinctBy { it.url },
+                        subtitles = details.subtitles.ifEmpty { alternate.subtitles })
+                }
             }
         }
     }
@@ -50,7 +64,11 @@ internal class MediaRepositoryImpl(
             item = MediaItem(url = url, title = page.title, thumbnail = page.thumbnail, durationSec = page.durationSec?.toLong() ?: -1),
             description = "", likeCount = -1, subscriberCount = -1, uploadDate = null,
             playbackUrl = muxed?.url, playbackMime = muxed?.mimeType, hlsUrl = null, dashUrl = null,
-            audioPlaybackUrl = audio?.url, options = page.options, related = emptyList(), commentsUrl = null,
+            audioPlaybackUrl = audio?.url, options = page.options.map { option ->
+                option.copy(headers = (page.headers + option.headers).filterKeys {
+                    it.lowercase() in setOf("user-agent", "referer", "origin", "accept", "accept-language")
+                })
+            }, related = emptyList(), commentsUrl = null,
             subtitles = page.subtitles,
         )
     }

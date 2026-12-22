@@ -128,6 +128,11 @@ fun AppNavHost(nav: NavHostController) {
         }
     }.collectAsStateWithLifecycle(emptyMap())
     val playing by player.state.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(playing.error, playing.current) {
+        if (playing.current == null) playing.error?.let { message ->
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     val galleryId = playing.current?.id?.takeIf { it.startsWith("gallery:") }?.removePrefix("gallery:")?.toLongOrNull()
     val galleryVisible by com.shslabs.shstube.core.playerui.PipState.galleryVisible.collectAsStateWithLifecycle()
     val galleryVideo = galleryId != null && !playing.audioOnly && galleryVisible

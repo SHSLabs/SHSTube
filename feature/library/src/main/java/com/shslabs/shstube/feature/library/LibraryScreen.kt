@@ -283,7 +283,10 @@ fun LibraryScreen(
                 Toast.makeText(context, "Converting…", Toast.LENGTH_SHORT).show()
                 vm.convertToAudio(task) { ok -> Toast.makeText(context, if (ok) "Saved as audio" else "Conversion failed", Toast.LENGTH_SHORT).show() }
             },
-            onListen = { vm.play(task, audioOnly = true); onOpenPlayer() },
+            onListen = {
+                vm.open(task, onOpenMedia, onOpenPlayer, audioOnly = true,
+                    onUnavailable = { Toast.makeText(context, "Couldn't open this file", Toast.LENGTH_SHORT).show() })
+            },
             onShare = { FileActions.share(context, listOf(task)) },
             onOpenWith = { FileActions.openWith(context, task) },
             onRename = { renameFor = task }, onDelete = { confirmDelete = listOf(task.id) },
@@ -380,8 +383,14 @@ fun FileThumb(task: DownloadTask, modifier: Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         val file = File(task.filePath)
+        val embedded by androidx.compose.runtime.produceState<ByteArray?>(null, task.filePath, task.completedAt, task.type) {
+            value = if (task.type == ContentType.AUDIO && task.status == DownloadStatus.COMPLETED) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { localTags(file, cover = true)?.picture }
+            } else null
+        }
         val model: Any? = when {
             task.type == ContentType.IMAGE && file.exists() -> file
+            embedded != null -> embedded
             task.thumbnail != null -> task.thumbnail
             task.type == ContentType.VIDEO && file.exists() -> file
             else -> null

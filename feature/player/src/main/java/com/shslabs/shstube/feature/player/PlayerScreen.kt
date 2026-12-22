@@ -82,7 +82,21 @@ fun PlayerScreen(onBack: () -> Unit, onPip: () -> Unit = {}) {
     val state by controller.state.collectAsStateWithLifecycle()
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
-    LaunchedEffect(state.current) { if (state.current == null) onBack() }
+    LaunchedEffect(state.current, state.starting, state.error) {
+        if (state.current == null && !state.starting && state.error == null) onBack()
+    }
+    if (state.current == null) {
+        Box(Modifier.fillMaxSize().padding(MaterialTheme.spacing.lg), contentAlignment = Alignment.Center) {
+            if (state.starting) androidx.compose.material3.CircularProgressIndicator()
+            else state.error?.let { message ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(message, color = MaterialTheme.colorScheme.error)
+                    androidx.compose.material3.TextButton(onBack, shape = MaterialTheme.shapes.medium) { Text("Back") }
+                }
+            }
+        }
+        return
+    }
     val inPip = LocalPipMode.current
     FullscreenEffect(fullscreen && !inPip)
     BackHandler(fullscreen) { fullscreen = false }

@@ -13,9 +13,8 @@ import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.Allocator
 import com.shslabs.shstube.core.data.MediaRepository
-import com.shslabs.shstube.core.model.FormatKind
+import com.shslabs.shstube.core.data.videoStream
 import com.shslabs.shstube.core.model.MediaItem as VideoItem
-import com.shslabs.shstube.core.model.StreamProtocol
 import com.shslabs.shstube.core.model.VideoDetails
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,25 +48,11 @@ object OnlineVideo {
         at: Long = 0,
         subtitleUri: String? = null,
     ): PlayItem? {
-        val chosen = quality?.let { height ->
-            details.options.filter { it.kind == FormatKind.VIDEO && it.height == height && it.protocol == StreamProtocol.HTTP }
-                .maxByOrNull { if (it.audioUrl == null) 1 else 0 }
-        }
-        val hd = chosen ?: details.options.filter {
-            it.kind == FormatKind.VIDEO && it.audioUrl != null && it.height in 361..720
-        }.maxByOrNull { it.height }
-        val (uri, audio) = when {
-            audioOnly && details.audioPlaybackUrl != null -> details.audioPlaybackUrl to null
-            details.item.isLive && details.hlsUrl != null -> details.hlsUrl to null
-            hd != null -> hd.url to hd.audioUrl
-            details.playbackUrl != null -> details.playbackUrl to null
-            details.hlsUrl != null -> details.hlsUrl to null
-            else -> return null
-        }
+        val stream = details.videoStream(quality, audioOnly) ?: return null
         return PlayItem(
-            id = "web:${details.item.url}", uri = uri ?: return null,
+            id = "web:${details.item.url}", uri = stream.url, httpHeaders = stream.headers,
             title = details.item.title, artist = details.item.uploader, artwork = details.item.thumbnail,
-            isVideo = !audioOnly, audioUri = audio, startPositionMs = at,
+            isVideo = !audioOnly, audioUri = stream.audio, startPositionMs = at,
             historyKey = details.item.url, subtitleUri = subtitleUri.takeUnless { audioOnly },
         )
     }
@@ -101,7 +86,10 @@ internal class OnlineVideoSource(
                 val resolved = OnlineVideo.resolvedItem(details) ?: throw IOException("No playable stream for this video")
                 val sourceItem = item.buildUpon().setUri(resolved.uri)
                     .setRequestMetadata(item.requestMetadata.buildUpon()
-                        .setExtras(PlaybackService.extras(item.mediaId, true, resolved.audioUri)).build())
+                        .setExtras(PlaybackService.extras(item.mediaId, true, resolved.audioUri).apply {
+                            if (resolved.httpHeaders.isNotEmpty()) putString(BrowserPlaybackDataSource.EXTRA_HTTP_HEADERS,
+                                BrowserPlaybackDataSource.rememberHeaders(resolved.uri, resolved.httpHeaders))
+                        }).build())
                     .build()
                 handler.post {
                     if (work.isActive) {

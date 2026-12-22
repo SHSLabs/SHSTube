@@ -32,7 +32,11 @@ import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 
 class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // SupervisorJob isolates sibling work, but a failed launch still reaches Android's fatal
+    // exception handler without a handler of its own (e.g. a rejected JobScheduler request).
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, failure ->
+        android.util.Log.e("SHSTube", "Background initialization failed: ${failure.javaClass.name}")
+    })
 
     override fun onCreate() {
         super.onCreate()

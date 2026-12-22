@@ -37,16 +37,19 @@ object OnlineAudio {
 /** Turns [OnlineAudio] addresses into the song's current audio stream (on the player's loading thread). */
 @UnstableApi
 internal class OnlineAudioResolver(
-    private val files: MusicLocalFiles,
-    private val settings: SettingsRepository,
+    files: () -> MusicLocalFiles,
+    settings: () -> SettingsRepository,
     private val media: () -> MediaRepository,
 ) : ResolvingDataSource.Resolver {
-    private val streams = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val files by lazy(files)
+    private val settings by lazy(settings)
+    private data class Stream(val url: String, val headers: Map<String, String>)
+    private val streams = ConcurrentHashMap<String, Pair<Long, Stream>>()
 
     /** Retain an expired marker so Retry also bypasses the repository's shorter details cache. */
     fun invalidate(uri: Uri?) {
         val page = uri?.let(OnlineAudio::pageUrl) ?: return
-        for (saver in listOf(true, false)) streams.replace("$saver:$page", 0L to "")
+        for (saver in listOf(true, false)) streams.replace("$saver:$page", 0L to Stream("", emptyMap()))
     }
 
     override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
@@ -67,16 +70,17 @@ internal class OnlineAudioResolver(
         val key = "$saver:$page"
         val now = System.currentTimeMillis()
         // Stream links last about six hours; a cached one is reused only well within that.
-        val cached = streams[key]?.takeIf { it.second.isNotBlank() && now - it.first in 0L until STREAM_TTL_MS }?.second
-        val url = cached ?: runBlocking { lookUp(page, refresh = streams.containsKey(key)) ?: run { delay(1500); lookUp(page, refresh = true) } }
+        val cached = streams[key]?.takeIf { it.second.url.isNotBlank() && now - it.first in 0L until STREAM_TTL_MS }?.second
+        val stream = cached ?: runBlocking { lookUp(page, refresh = streams.containsKey(key)) ?: run { delay(1500); lookUp(page, refresh = true) } }
             ?.let { d ->
                 val audio = d.options.filter { it.kind == FormatKind.AUDIO && !it.extractAudio && it.protocol == StreamProtocol.HTTP && it.bitrate > 0 }
                 val selected = if (saver) audio.minByOrNull { it.bitrate } else audio.maxByOrNull { it.bitrate }
-                selected?.url ?: d.audioPlaybackUrl ?: d.playbackUrl
+                val url = selected?.url ?: d.audioPlaybackUrl ?: d.playbackUrl ?: return@let null
+                Stream(url, d.options.firstOrNull { it.url == url }?.headers.orEmpty())
             }
             ?.also { if (streams.size >= 64) streams.clear(); streams[key] = now to it }
             ?: throw IOException("Couldn't load this song")
-        return dataSpec.withUri(Uri.parse(url))
+        return dataSpec.withUri(Uri.parse(stream.url)).withAdditionalHeaders(stream.headers)
     }
 
     /** One try (a phone's network often fails a single lookup, so the caller tries twice). */

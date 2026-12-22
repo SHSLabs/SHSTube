@@ -66,6 +66,7 @@ data class PlayItem(
 }
 
 data class PlaybackState(
+    val starting: Boolean = false,
     val current: PlayItem? = null,
     val queue: List<PlayItem> = emptyList(),
     val index: Int = 0,
@@ -148,13 +149,13 @@ class PlayerController(
         connecting = false
         pending.clear()
         restoreStarted = false
-        _state.update { it.copy(error = "Could not connect to playback service", isBuffering = false) }
+        _state.update { it.copy(error = "Could not connect to playback service", starting = false, isBuffering = false) }
     }
 
     private fun dispatch(controller: MediaController, action: (MediaController) -> Unit) {
         try { action(controller) } catch (failure: RuntimeException) {
             android.util.Log.e("PlayerController", "Playback request failed", failure)
-            _state.update { it.copy(error = "The player request could not be completed", isBuffering = false) }
+            _state.update { it.copy(error = "The player request could not be completed", starting = false, isBuffering = false) }
         }
     }
 
@@ -204,7 +205,9 @@ class PlayerController(
                 return@addListener
             }
             connecting = false
-            val controller = runCatching { future.get() }.getOrNull()
+            val controller = runCatching { future.get() }.onFailure {
+                android.util.Log.e("PlayerController", "MediaSession connection failed", it)
+            }.getOrNull()
             if (controller == null || !controller.isConnected) {
                 controller?.release()
                 connectionFailed()
@@ -351,8 +354,13 @@ class PlayerController(
         startIndex: Int = 0,
         audioOnly: Boolean = false,
         followAutoplayPreference: Boolean = false,
-    ) = withController { c ->
-        if (items.isEmpty() || startIndex !in items.indices) return@withController
+    ) {
+        if (startIndex !in items.indices) return
+        _state.update { it.copy(starting = true, error = null) }
+        withController { c -> startQueue(c, items, startIndex, audioOnly, followAutoplayPreference) }
+    }
+
+    private fun startQueue(c: MediaController, items: List<PlayItem>, startIndex: Int, audioOnly: Boolean, followAutoplayPreference: Boolean) {
         saveCurrentPosition()
         flushListening()
         listeningItem = null
@@ -380,6 +388,7 @@ class PlayerController(
         c.prepare()
         c.play()
         sync(c)
+        _state.update { it.copy(starting = false, error = if (c.mediaItemCount == 0) "The playback queue was rejected" else it.error) }
         persistMusicQueue()
     }
 

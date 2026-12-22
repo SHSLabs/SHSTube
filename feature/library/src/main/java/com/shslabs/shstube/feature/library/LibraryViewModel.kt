@@ -94,13 +94,7 @@ class LibraryViewModel(
     fun recheckFiles() = diskCheck.update { it + 1 }
     fun reloadDownloads() = reload.update { it + 1 }
 
-    /** Plays [task] with the rest of the visible list of the same kind as the queue. */
-    fun play(task: DownloadTask, audioOnly: Boolean = false) = viewModelScope.launch {
-        try { playNow(task, audioOnly) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { recheckFiles() }
-    }
-
+    /** An explicit Downloads tap always opens the selected file, even for provider recordings. */
     private suspend fun playNow(task: DownloadTask, audioOnly: Boolean = false) {
         val list = withContext(Dispatchers.IO) {
             fun playable(item: DownloadTask) = File(item.filePath).run { isFile && canRead() && length() > 0 }
@@ -108,13 +102,18 @@ class LibraryViewModel(
             ui.value.done.filter { it.type == task.type && playable(it) }
                 .let { if (it.any { item -> item.id == task.id }) it else listOf(task) }
         }
-        val items = list.map { download ->
-            // Folder imports have no provider link. Keep them independent of catalog lookups.
-            val track = if (download.pageUrl == null || download.type != ContentType.AUDIO) null
-                else musicFiles.trackForDownload(download.id)
-            if (track == null) download.toPlayItem()
-            else com.shslabs.shstube.core.media.MusicPlayback.item(track).copy(
-                id = "dl:${download.id}", startPositionMs = download.lastPlayedPositionMs)
+        val items = withContext(Dispatchers.IO) {
+            list.map { download ->
+                val item = download.toPlayItem()
+                if (download.type != ContentType.AUDIO) return@map item
+                val track = if (download.pageUrl == null) null else try { musicFiles.trackForDownload(download.id) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                val tags = if (task.id == download.id) localTags(File(download.filePath)) else null
+                item.copy(musicTrack = track, title = tags?.title ?: track?.title ?: item.title,
+                    artist = tags?.artist ?: track?.credits?.joinToString { it.name } ?: item.artist,
+                    artwork = track?.artwork?.firstOrNull()?.url ?: item.artwork)
+            }
         }
         player.play(items, list.indexOfFirst { it.id == task.id }.coerceAtLeast(0), audioOnly)
     }
@@ -125,6 +124,7 @@ class LibraryViewModel(
         onMedia: (Long) -> Unit,
         onFallback: () -> Unit,
         onUnavailable: () -> Unit = {},
+        audioOnly: Boolean = false,
     ) = viewModelScope.launch {
         try {
             if (!withContext(Dispatchers.IO) { File(task.filePath).isFile }) {
@@ -133,7 +133,7 @@ class LibraryViewModel(
                 return@launch
             }
             if (task.type != ContentType.IMAGE) {
-                playNow(task)
+                playNow(task, audioOnly)
                 onFallback()
                 return@launch
             }
@@ -199,6 +199,18 @@ class LibraryViewModel(
         done(ok)
     }
 }
+
+internal data class LocalTags(val title: String?, val artist: String?, val picture: ByteArray?)
+
+internal fun localTags(file: File, cover: Boolean = false): LocalTags? = try {
+    val reader = android.media.MediaMetadataRetriever()
+    try {
+        reader.setDataSource(file.absolutePath)
+        LocalTags(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() },
+            reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() },
+            if (cover) reader.embeddedPicture?.takeIf { it.size <= 2 * 1024 * 1024 } else null)
+    } finally { reader.release() }
+} catch (_: Exception) { null }
 
 fun DownloadTask.toPlayItem() = PlayItem(
     id = "dl:$id",

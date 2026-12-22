@@ -31,7 +31,7 @@ internal class PlaybackNotificationProvider(private val context: Context) : Medi
         .setNotificationId(NOTIFICATION_ID)
         .setChannelId("media_playback")
         .setChannelName(R.string.playback_notification_channel)
-        .build()
+        .build().apply { setSmallIcon(R.drawable.ic_shs_notification) }
     var expanded = true
     private var lastArtwork: Bitmap? = null
     private var blendedArtwork: Bitmap? = null
