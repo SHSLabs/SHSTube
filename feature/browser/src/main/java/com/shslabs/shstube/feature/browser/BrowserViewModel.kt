@@ -234,6 +234,7 @@ class BrowserViewModel(
             if (post == null) post = InstagramReader.requestEmbedUrl(url)?.let { embed ->
                 pageFetch?.invoke(embed)?.let { html -> withContext(Dispatchers.Default) { InstagramReader.parseEmbed(html) } }
             }
+            post = post?.let { instagram.checkEmbedAudio(it, url) }
         }
         // A page-session embed can also contain only the reel's poster; keep the video fallback reachable.
         if (InstagramReader.isVideoPermalink(url) && post?.items?.none { it.isVideo } == true) post = null

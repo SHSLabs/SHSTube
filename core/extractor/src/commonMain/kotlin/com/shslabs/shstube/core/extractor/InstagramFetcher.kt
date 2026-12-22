@@ -5,6 +5,10 @@ import com.shslabs.shstube.core.common.RequestCache
 import com.shslabs.shstube.core.model.FormatKind
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,6 +33,8 @@ class InstagramFetcher(
     private val fallback: UniversalExtractor? = null,
 ) {
     private val http = client.newBuilder().callTimeout(8, TimeUnit.SECONDS).followRedirects(false).build()
+    private val probes = http.newBuilder().callTimeout(3, TimeUnit.SECONDS).build()
+    private val probeSlots = Semaphore(3)
     private data class Key(val api: String, val headers: Map<String, String>, val videoOnly: Boolean)
     private val reads = RequestCache<Key, InstagramPost?>(20)
 
@@ -57,9 +63,40 @@ class InstagramFetcher(
                             ?.let(InstagramReader::parseEmbed)?.takeIf(::matchesPermalink)
                     }
                 QtLog.i("InstagramTiming", "reader ${if (post == null) "miss" else "success"} in ${System.currentTimeMillis() - started} ms")
-                post
+                post?.let { checkEmbedAudio(it, url) }
             }
         }
+    }
+
+    /** Check the MP4 track table before offering audio extraction. Never reject the video
+     * because a host doesn't accept ranges or places its movie index at the end. */
+    suspend fun checkEmbedAudio(post: InstagramPost, page: String): InstagramPost = withContext(Dispatchers.IO) {
+        post.copy(items = post.items.map { item -> async {
+            item.copy(variants = item.variants.map inspect@{ variant ->
+                if (!variant.checkAudio || variant.audioUrl != null) return@inspect variant
+                val audio = probeSlots.withPermit { audioTrack(variant.url, page) }
+                variant.copy(hasAudio = audio ?: variant.hasAudio, checkAudio = false)
+            })
+        } }.awaitAll())
+    }
+
+    private fun audioTrack(url: String, page: String): Boolean? {
+        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: return null
+        if (!host.endsWith(".cdninstagram.com") && !host.endsWith(".fbcdn.net")) return null
+        val limit = 96L * 1024
+        return try {
+            val request = Request.Builder().url(url).apply {
+                mediaHeaders(url, page).forEach { (name, value) -> header(name, value) }
+                header("Range", "bytes=0-${limit - 1}")
+            }.build()
+            probes.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val source = response.body.source()
+                source.request(limit)
+                mp4HasAudio(source.readByteArray(minOf(source.buffer.size, limit)))
+            }
+        } catch (_: java.io.IOException) { null }
+        catch (_: IllegalArgumentException) { null }
     }
 
     /** The site engine is a fallback for API/schema misses, never generic poster-image discovery. */

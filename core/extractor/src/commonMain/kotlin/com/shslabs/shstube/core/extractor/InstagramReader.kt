@@ -19,6 +19,8 @@ data class InstagramVariant(
     val audioUrl: String? = null,
     val protocol: StreamProtocol = StreamProtocol.HTTP,
     val hasAudio: Boolean = true,
+    /** Embed video_url may be a silent MP4 even when has_audio is absent. */
+    val checkAudio: Boolean = false,
 )
 
 /** One photo or video of an Instagram post (a carousel has several). */
@@ -258,7 +260,7 @@ object InstagramReader {
                     val scale = short.toDouble() / minOf(width, height)
                     (width * scale).toInt().roundEven() to (height * scale).toInt().roundEven()
                 } else width to height
-                InstagramVariant(url, w, h)
+                InstagramVariant(url, w, h, checkAudio = !node.has("has_audio"))
             })
         val videos = ranked(direct.mapNotNull { version ->
             // An explicit manifest URL must pass its segment/DRM and audio checks, even if repeated in video_versions.
@@ -270,6 +272,7 @@ object InstagramReader {
                     sizeBytes = version.sizeBytes.takeIf { size -> size > 0 } ?: it.sizeBytes,
                     audioUrl = it.audioUrl,
                     hasAudio = it.hasAudio,
+                    checkAudio = false,
                 )
             }
         } + manifestVideos)

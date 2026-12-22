@@ -11,6 +11,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InstagramOptionsTest {
+    @Test fun silentCarouselHasNoUnusableAudioAction() = kotlinx.coroutines.runBlocking {
+        org.junit.Assume.assumeTrue(System.getenv("SHSTUBE_LIVE") == "1")
+        val url = "https://www.instagram.com/p/BQ0eAlwhDrw/"
+        val reader = InstagramFetcher(OkHttpClient(), object : InstagramSession {
+            override fun headersFor(url: String) = emptyMap<String, String>()
+        })
+        val post = checkNotNull(reader.read(url))
+        val target = post.sheetTarget(url, reader)
+        assertEquals(3, initialPostChoices(target.options).size)
+        assertTrue(target.options.all { it.kind == FormatKind.VIDEO })
+    }
+
+    @Test fun downloadedPublicCarouselHasTenIndependentChoices() {
+        val file = System.getenv("SHSTUBE_IG_EMBED")
+        org.junit.Assume.assumeTrue(file != null)
+        val post = checkNotNull(com.shslabs.shstube.core.extractor.InstagramReader.parseEmbed(java.io.File(file).readText()))
+        val target = post.sheetTarget("https://www.instagram.com/p/CG0UU3ylXnv/", fetcher)
+        val choices = initialPostChoices(target.options)
+        assertEquals(10, choices.size)
+        assertEquals(10, target.options.count { it.kind == FormatKind.IMAGE && it.id in choices && it.height >= 1080 })
+    }
+
     private val page = "https://www.instagram.com/reel/ABCDE/"
     private val fetcher = InstagramFetcher(OkHttpClient(), object : InstagramSession {
         override fun headersFor(url: String): Map<String, String> = buildMap {
