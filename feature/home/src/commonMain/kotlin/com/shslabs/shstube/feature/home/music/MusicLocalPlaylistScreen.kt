@@ -85,6 +85,7 @@ fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKe
     val ui by vm.ui.collectAsStateWithLifecycle()
     val playlistPlay = com.shslabs.shstube.core.ui.LocalMusicPlaylistPlay.current
     val downloads = org.koin.compose.koinInject<com.shslabs.shstube.core.download.MusicDownloadCoordinator>()
+    val batch = org.koin.compose.koinInject<com.shslabs.shstube.core.downloadsheet.BatchDownloader>()
     val scope = rememberCoroutineScope()
     var rename by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -136,12 +137,14 @@ fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKe
                         TextButton({ deleting = true }, enabled = !ui.mutating, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Delete playlist") }
                         TextButton({
                             downloading = true
-                            val tracks = ui.bindings.values.toList()
+                            val tracks = ui.entries.mapNotNull { ui.bindings[it.id] }
+                            val (songs, recordings) = tracks.partition { it.key.source == MusicSource.YOUTUBE }
                             val legacyCount = ui.entries.size - tracks.size
                             scope.launch {
                                 try {
-                                    val result = downloads.enqueueAll(tracks)
-                                    bulkResult = "${result.accepted} permitted downloads queued or already present; ${result.failures.size + legacyCount} skipped. " +
+                                    batch.enqueueSongs(songs)
+                                    val result = downloads.enqueueAll(recordings)
+                                    bulkResult = "${songs.distinctBy { it.key }.size} songs sent for audio lookup. ${result.accepted} other recordings queued or already present; ${result.failures.size + legacyCount} skipped. " +
                                         result.failures.values.distinct().joinToString(" ") +
                                         if (legacyCount > 0) " Legacy entries require their original download options." else ""
                                 } catch (cancelled: CancellationException) { throw cancelled }

@@ -74,7 +74,9 @@ class DownloadSheetViewModel(
                         }
                     }.awaitAll().associateBy { it.id }
                 }
-                _ui.update { cur -> cur.copy(options = cur.options.map { sized[it.id] ?: it }) }
+                _ui.update { cur -> cur.copy(options = cur.options.map { option ->
+                    sized[option.id]?.takeIf { it.url == option.url && it.audioUrl == option.audioUrl } ?: option
+                }) }
             }
         }
     }
@@ -115,6 +117,7 @@ class DownloadSheetViewModel(
     fun load(target: SheetTarget) {
         if (loadedFor == target && _ui.value.error == null) return
         loadedFor = target
+        sizeChecked.clear()
         job?.cancel()
         when (target) {
             is SheetTarget.Direct -> _ui.value = SheetUi(
@@ -183,19 +186,8 @@ class DownloadSheetViewModel(
                 _ui.value = SheetUi(loading = true, title = target.preview?.title.orEmpty(), thumbnail = target.preview?.thumbnail, pageUrl = target.url)
                 job = viewModelScope.launch {
                     // A failed look-up keeps the preview's title and picture.
-                    val r = target.song?.let { song ->
-                        val page = try { universal.extract(target.url) }
-                            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                            catch (_: Exception) { null }
-                        val formats = page?.options.orEmpty().filter { it.kind == FormatKind.AUDIO }
-                        val result = if (formats.isNotEmpty()) SheetUi(loading = false, options = formats, headers = page?.headers.orEmpty())
-                            else links.resolve(target.url).let { it.copy(options = it.options.filter { option -> option.kind == FormatKind.AUDIO }) }
-                        val artist = song.credits.joinToString { it.name }
-                        result.copy(pageUrl = target.url, title = if (artist.isBlank()) song.title else "$artist - ${song.title}",
-                            thumbnail = song.artwork.firstOrNull()?.url ?: page?.thumbnail ?: result.thumbnail,
-                            durationSec = song.durationMs?.div(1000) ?: result.durationSec,
-                            error = if (result.options.isEmpty()) "No downloadable audio found" else null)
-                    } ?: links.resolve(target.url)
+                    val r = target.song?.let { links.resolveSong(it) } ?: links.resolve(target.url)
+                    if (loadedFor != target) return@launch
                     _ui.value = if (r.error != null && r.title.isBlank()) r.copy(title = _ui.value.title, thumbnail = r.thumbnail ?: _ui.value.thumbnail) else r
                 }
             }

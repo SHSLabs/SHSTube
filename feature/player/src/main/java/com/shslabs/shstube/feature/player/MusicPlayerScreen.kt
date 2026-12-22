@@ -79,8 +79,7 @@ fun MusicPlayerScreen(onBack: () -> Unit) {
             var show by remember(track.key) { mutableStateOf(false) }
             val preferences = koinInject<com.shslabs.shstube.core.data.SettingsRepository>()
             val settings by preferences.settings.collectAsStateWithLifecycle(com.shslabs.shstube.core.model.AppSettings())
-            TextButton({ sheet.openSong(track) }) { Text("Download options") }
-            if (settings.musicLyrics) TextButton({ show = !show }) { Text(if (show) "Hide lyrics" else "Lyrics") }
+            if (settings.musicLyrics) TextButton({ show = !show }, shape = MaterialTheme.shapes.medium) { Text(if (show) "Hide lyrics" else "Lyrics") }
             if (settings.musicLyrics && show) {
                 val lyrics by produceState("Loading lyrics…", track.key) {
                     value = try { catalog.lyrics(track.key.id) ?: "Lyrics unavailable" }

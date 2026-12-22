@@ -7,6 +7,7 @@ dependencies {
     implementation(projects.core.designsystem)
     implementation(projects.core.data)
     implementation(projects.core.download)
+    implementation(projects.core.downloadsheet)
     implementation(libs.koin.androidx.compose)
     api(projects.core.media)
     api(libs.androidx.media3.ui.compose)

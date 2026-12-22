@@ -7,6 +7,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import coil3.compose.AsyncImage
 import com.shslabs.shstube.core.data.music.*
@@ -27,6 +30,19 @@ internal fun DiscoverMusic(actions: HomeActions) {
     val space = MaterialTheme.spacing
     var query by remember { mutableStateOf("") }
     var target by remember { mutableStateOf(destinations.first()) }
+    val history = remember { mutableStateListOf<CatalogLink>() }
+    fun open(link: CatalogLink) {
+        if (link == target) return
+        if (history.size >= 20) history.removeAt(0)
+        history.add(target)
+        query = ""
+        target = link
+    }
+    fun back() {
+        target = history.removeLastOrNull() ?: destinations.first()
+        query = if (target.kind == "Search") target.id else ""
+    }
+    com.shslabs.shstube.core.ui.QtBackHandler(target != destinations.first(), ::back)
     var retry by remember { mutableIntStateOf(0) }
     var shelves by remember { mutableStateOf(emptyList<CatalogShelf>()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -69,26 +85,31 @@ internal fun DiscoverMusic(actions: HomeActions) {
     }
     Column(Modifier.fillMaxSize().padding(horizontal = space.lg)) {
         OutlinedTextField(query, { text ->
+            history.clear()
             query = text
             target = if (text.isBlank()) destinations.first() else CatalogLink("Search", "Search", text.trim())
         }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search YouTube Music") })
-        LazyRow { items(destinations) { link ->
-            TextButton({ query = ""; target = link }, enabled = link != target) { Text(link.title) }
-        } }
+        LazyRow {
+            if (target !in destinations) item { TextButton(::back, shape = MaterialTheme.shapes.medium) { Text("Back") } }
+            items(destinations) { link ->
+                TextButton({ history.clear(); query = ""; target = link }, enabled = link != target,
+                    shape = MaterialTheme.shapes.medium) { Text(link.title) }
+            }
+        }
         LazyColumn(state = scroll, contentPadding = PaddingValues(bottom = LocalBottomBarHeight.current + space.xxl),
             verticalArrangement = Arrangement.spacedBy(space.md)) {
             if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (error != null) item { TextButton({ retry++ }) { Text("$error · Retry") } }
+            if (error != null) item { TextButton({ retry++ }, shape = MaterialTheme.shapes.medium) { Text("$error · Retry") } }
             else if (!loading && shelves.isEmpty() && next == null) item { Text("No music found") }
             items(shelves) { shelf ->
-                Text(shelf.title, style = MaterialTheme.typography.titleLarge)
+                Text(shelf.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 val songs = remember(shelf) { shelf.links.mapNotNull { it.track } }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(space.md)) {
                     itemsIndexed(shelf.links) { index, link ->
                         val track = link.track
                         Column(Modifier.width(space.xxxxxl * 3)) {
-                            Column(Modifier.clickable {
-                                if (track == null) { query = ""; target = link }
+                            Column(Modifier.clickable(role = Role.Button, onClickLabel = if (track == null) "Open ${link.kind}" else "Play song") {
+                                if (track == null) open(link)
                                 else scope.launch {
                                     try {
                                         catalog.saveQueueMetadata(songs)
@@ -103,15 +124,24 @@ internal fun DiscoverMusic(actions: HomeActions) {
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (track != null) {
-                                TextButton({ target = CatalogLink("Radio", "Radio", link.id); query = "" }) { Text("Radio") }
-                                TextButton({ downloads.openSong(track) }) { Text("Download") }
+                                TextButton({ open(CatalogLink("Radio", "Radio", link.id)) }, shape = MaterialTheme.shapes.medium) { Text("Radio") }
+                                TextButton({ downloads.openSong(track) }, shape = MaterialTheme.shapes.medium) { Text("Download") }
+                                TextButton({
+                                    scope.launch {
+                                        try {
+                                            catalog.saveQueueMetadata(listOf(track))
+                                            actions.openMusicTrack(track.key)
+                                        } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { error = "Could not open song details" }
+                                    }
+                                }, shape = MaterialTheme.shapes.medium) { Text("Song options") }
                             }
                         }
                     }
                 }
             }
             if (next != null) item {
-                TextButton({ more = true }, enabled = !more) {
+                TextButton({ more = true }, enabled = !more, shape = MaterialTheme.shapes.medium) {
                     Text(when { more -> "Loading…"; failedMore -> "Could not load more · Retry"; else -> "Load more" })
                 }
             }

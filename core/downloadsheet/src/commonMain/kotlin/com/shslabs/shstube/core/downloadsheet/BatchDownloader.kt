@@ -8,6 +8,7 @@ import com.shslabs.shstube.core.model.DownloadOption
 import com.shslabs.shstube.core.model.DownloadRequest
 import com.shslabs.shstube.core.model.FormatKind
 import com.shslabs.shstube.core.model.MediaItem
+import com.shslabs.shstube.core.model.MusicTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,12 +36,13 @@ class BatchDownloader(
     private val media: MediaRepository,
     private val downloads: DownloadManager,
     private val analytics: Analytics,
+    private val links: LinkResolver,
 ) {
     data class State(val total: Int = 0, val added: Int = 0, val failed: Int = 0) {
         val running get() = added + failed < total
     }
 
-    private data class Job(val item: MediaItem, val quality: BatchQuality)
+    private data class Job(val item: MediaItem, val quality: BatchQuality, val song: MusicTrack? = null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Job>(Channel.UNLIMITED)
@@ -66,14 +68,32 @@ class BatchDownloader(
     }
 
     fun enqueue(items: List<MediaItem>, quality: BatchQuality) {
+        submit(items.map { Job(it, quality) }, quality)
+    }
+
+    fun enqueueSongs(songs: List<MusicTrack>) {
+        submit(songs.distinctBy { it.key }.map { song ->
+            Job(MediaItem(song.sourcePage, song.title), BatchQuality.AUDIO, song)
+        }, BatchQuality.AUDIO)
+    }
+
+    private fun submit(items: List<Job>, quality: BatchQuality) {
         if (items.isEmpty()) return
         // A finished batch starts a fresh count; a running one grows.
         _state.update { if (it.running) it.copy(total = it.total + items.size) else State(total = items.size) }
         analytics.event(Events.DOWNLOAD_STARTED, mapOf("kind" to "batch", "count" to items.size, "quality" to quality.name.lowercase()))
-        items.forEach { queue.trySend(Job(it, quality)) }
+        items.forEach { queue.trySend(it) }
     }
 
     private suspend fun add(job: Job): Boolean {
+        job.song?.let { song ->
+            val sheet = links.resolveSong(song)
+            if (sheet.isLive || sheet.error != null) return false
+            val option = pick(sheet.options, BatchQuality.AUDIO) ?: return false
+            val request = option.toRequest(sheet.title, sheet.pageUrl, sheet.thumbnail, sheet.durationSec, sheet.headers)
+            if (downloads.findExisting(request) == null) downloads.enqueue(request)
+            return true
+        }
         val d = media.details(job.item.url)
         if (d.item.isLive) return false
         val option = pick(d.options, job.quality) ?: return false

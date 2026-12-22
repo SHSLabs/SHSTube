@@ -5,6 +5,9 @@ import com.shslabs.shstube.core.extractor.StreamResolver
 import com.shslabs.shstube.core.extractor.UniversalExtractor
 import com.shslabs.shstube.core.extractor.WebMediaFinder
 import com.shslabs.shstube.core.model.ItemKind
+import com.shslabs.shstube.core.model.MusicSource
+import com.shslabs.shstube.core.model.MusicTrack
+import com.shslabs.shstube.core.model.FormatKind
 
 /**
  * A link's download choices, from any site: YouTube through its extractor, sites with their own reader, the page's
@@ -17,6 +20,23 @@ class LinkResolver(
     private val universal: UniversalExtractor,
     private val instagram: com.shslabs.shstube.core.extractor.InstagramFetcher,
 ) {
+    /** Resolve audio for both the format picker and saved playlists, keeping the catalog credits. */
+    suspend fun resolveSong(song: MusicTrack): SheetUi {
+        require(song.key.source == MusicSource.YOUTUBE && song.key.id.matches(Regex("[A-Za-z0-9_-]{11}")))
+        val url = "https://www.youtube.com/watch?v=${song.key.id}"
+        val page = try { universal.extract(url) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        val formats = page?.options.orEmpty().filter { it.kind == FormatKind.AUDIO }
+        val result = if (formats.isNotEmpty()) SheetUi(loading = false, options = formats, headers = page?.headers.orEmpty())
+            else resolve(url).let { it.copy(options = it.options.filter { option -> option.kind == FormatKind.AUDIO }) }
+        val artist = song.credits.joinToString { it.name }
+        return result.copy(pageUrl = url, title = if (artist.isBlank()) song.title else "$artist - ${song.title}",
+            thumbnail = song.artwork.firstOrNull()?.url ?: page?.thumbnail ?: result.thumbnail,
+            durationSec = song.durationMs?.div(1000) ?: result.durationSec,
+            error = if (result.options.isEmpty()) "No downloadable audio found" else result.error)
+    }
+
     /** Never throws (except cancellation): a link that can't be read comes back with [SheetUi.error] set. */
     suspend fun resolve(url: String): SheetUi = try {
         if (media.linkKind(url) != ItemKind.VIDEO) loadWebPage(url)

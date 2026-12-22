@@ -29,6 +29,29 @@ class MusicLibraryTest {
             try { library.saveQueue(bad); fail("Signed remote URLs must not be persisted") } catch (_: IllegalArgumentException) { }
         } finally { db.close() }
     }
+    @Test fun youtubeQueueKeepsCreditsArtworkAndRepeatedOccurrencesAcrossCacheClear() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val dao = db.musicDao()
+            val catalog = TubeCatalog(dao)
+            val key = MusicKey(MusicSource.YOUTUBE, "dQw4w9WgXcQ")
+            val url = "https://www.youtube.com/watch?v=${key.id}"
+            val track = MusicTrack(key, "Song", credits = listOf(MusicCredit("Artist")), durationMs = 123000,
+                sourcePage = url, artwork = listOf(MusicArtwork("https://example.org/cover.jpg", url, key.source)),
+                playable = MusicPlayable.AVAILABLE, access = MusicAccess(public = true, streamable = true))
+            catalog.saveQueueMetadata(listOf(track, track))
+            val snapshot = MusicQueueSnapshot(entries = listOf(MusicQueueEntry("a", key), MusicQueueEntry("b", key)),
+                currentOccurrenceId = "b", currentIndex = 1, positionMs = 5000, shuffle = false, repeatMode = 1, speed = 1f, updatedAt = 2)
+            MusicLibraryRepositoryImpl(dao, unusedPlaylists()).saveQueue(snapshot)
+            catalog.clearMetadataCache()
+            val restored = MusicLibraryRepositoryImpl(dao, unusedPlaylists()).queue()
+            assertEquals(snapshot, restored)
+            assertEquals(track, dao.tracks().single().asMusicTrack())
+            assertNull(musicPlaybackUnavailable(track))
+            assertNull(dao.providerFileKey(url))
+        } finally { db.close() }
+    }
+
     @Test fun corruptBoundSnapshotFailsClosedInsteadOfBecomingALegacyEntry() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
         try {

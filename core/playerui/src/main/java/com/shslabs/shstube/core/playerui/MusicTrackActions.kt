@@ -75,7 +75,11 @@ fun MusicTrackActions(track: MusicTrack, onPlaying: () -> Unit = {}) {
             modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text(if (favorite) "Remove from favorites" else "Add to favorites") }
         TextButton(onClick = { save = true }, shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Save to playlist") }
-        if (track.key.source != MusicSource.YOUTUBE) {
+        if (track.key.source == MusicSource.YOUTUBE) {
+            val sheet = koinInject<com.shslabs.shstube.core.downloadsheet.DownloadSheetController>()
+            TextButton({ sheet.openSong(track) }, shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Download options") }
+        } else {
         val allowed = availability is MusicDownloadAvailability.Allowed && !checkingRights
         TextButton(onClick = { action {
             availability = null
