@@ -1,0 +1,72 @@
+package com.shslabs.shstube.core.data.music
+
+import androidx.room.Room
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.metrolist.innertubex.InnerTube
+import com.shslabs.shstube.core.database.SHSTubeDatabase
+import com.shslabs.shstube.core.model.MusicSource
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.coroutines.runBlocking
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.*
+import org.junit.Test
+
+class TubeCatalogTest {
+    @Test fun anonymousSearchRadioAndLyricsUseTheSameSongIdentity() = runBlocking {
+        val id = "example_123"
+        val song = """{"videoId":"$id","title":{"runs":[{"text":"Example"}]},
+            "longBylineText":{"runs":[{"text":"Artist"}]},"lengthText":{"runs":[{"text":"3:02"}]}}"""
+        val search = """{"musicShelfRenderer":{"title":{"runs":[{"text":"Songs"}]},"contents":[
+            {"musicResponsiveListItemRenderer":$song},{"musicResponsiveListItemRenderer":${song.replace(id, "bad")}}]}}"""
+        val next = """{"playlistPanelRenderer":{"contents":[{"playlistPanelVideoRenderer":$song}]},
+            "tabRenderer":{"endpoint":{"browseEndpoint":{"browseId":"MPLYexample"}}}}"""
+        val lyrics = """{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"One line"}]}}}"""
+        val calls = java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>()
+        val transport = HttpClient(OkHttp) {
+            engine {
+                addInterceptor { chain ->
+                    val req = chain.request()
+                    calls.add(req)
+                    val body = when (req.url.pathSegments.last()) {
+                        "search" -> search
+                        "next" -> next
+                        "browse" -> lyrics
+                        else -> "{}"
+                    }
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .header("Content-Type", "application/json").body(body.toResponseBody()).build()
+                }
+            }
+        }
+        val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
+        val inner = InnerTube(transport)
+        try {
+            val catalog = TubeCatalog(db.musicDao()) { inner }
+            val shelf = catalog.page(CatalogLink("Search", "Search", "Example")).shelves.single()
+            assertEquals("Songs", shelf.title)
+            val track = checkNotNull(shelf.links.single().track)
+            assertEquals(MusicSource.YOUTUBE, track.key.source)
+            assertEquals(id, track.key.id)
+            assertEquals(182000L, track.durationMs)
+            assertEquals("https://www.youtube.com/watch?v=$id", track.sourcePage)
+            assertEquals(track, catalog.page(CatalogLink("Radio", "Radio", id)).shelves.single().links.single().track)
+            assertEquals("One line", catalog.lyrics(id))
+            assertTrue(calls.map { it.url.pathSegments.last() }.containsAll(listOf("search", "next", "browse")))
+            calls.forEach { req ->
+                assertNull(req.header("Authorization"))
+                assertNull(req.header("X-Goog-AuthUser"))
+                assertNull(req.header("X-Goog-PageId"))
+                // InnerTubeX sets a locale-only PREF on anonymous web requests.
+                req.headers("Cookie").forEach { assertTrue(it.matches(Regex("PREF=hl=[A-Za-z-]+&gl=[A-Za-z]+"))) }
+            }
+            assertTrue(db.musicDao().tracks().isEmpty())
+        } finally {
+            inner.close()
+            transport.close()
+            db.close()
+        }
+    }
+}

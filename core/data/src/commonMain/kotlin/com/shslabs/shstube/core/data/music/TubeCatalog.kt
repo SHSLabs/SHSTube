@@ -15,8 +15,11 @@ data class CatalogShelf(val title: String, val links: List<CatalogLink>)
 class CatalogPage(val shelves: List<CatalogShelf>, val next: (suspend () -> CatalogPage)? = null)
 
 /** One anonymous client per process. Store display metadata only for selected queues. */
-class TubeCatalog internal constructor(private val dao: MusicDao) {
-    private val client by lazy { InnerTube(HttpClient(OkHttp)) }
+class TubeCatalog internal constructor(
+    private val dao: MusicDao,
+    createClient: () -> InnerTube = { InnerTube(HttpClient(OkHttp)) },
+) {
+    private val client by lazy(createClient)
     private val source = MusicSource.YOUTUBE
     @Volatile private var homeCache: Pair<Long, CatalogPage>? = null
 
