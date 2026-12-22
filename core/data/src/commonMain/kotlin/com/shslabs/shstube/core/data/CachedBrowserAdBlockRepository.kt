@@ -29,6 +29,7 @@ internal class CachedBrowserAdBlockRepository(
     private val fetch: suspend (BrowserFilterList, BrowserFilterCopy?) -> BrowserFilterResponse,
     private val siteDomain: (String) -> String,
     private val now: () -> Long = System::currentTimeMillis,
+    private val compileFilter: (List<String>) -> NetworkFilter = { BrowserFilterEngine.parse(it) },
 ) : BrowserAdBlockRepository {
     private val mutex = Mutex()
     private val allowMutex = Mutex()
@@ -113,14 +114,14 @@ internal class CachedBrowserAdBlockRepository(
     }
 
     private fun publish() {
-        val next = BrowserFilterEngine.parse(copies.values.map { it.text } + state.value.options.custom)
+        val next = compileFilter(copies.values.map { it.text } + state.value.options.custom)
         engine = next
-        _state.update { it.copy(ruleCount = next.ruleCount, loading = false) }
+        _state.update { it.copy(ruleCount = next.ruleCount, loading = false, native = next.native) }
     }
 
     private fun valid(text: String): Boolean = text.length in 1024..MAX_LIST_BYTES &&
         (text.startsWith("[Adblock Plus") || text.startsWith("! Title: uBlock filters")) &&
-        BrowserFilterEngine.parse(listOf(text)).ruleCount >= 100
+        BrowserFilterEngine.hasNetworkRules(text, 100)
 
     companion object {
         const val UPDATE_INTERVAL = 24L * 60 * 60 * 1000

@@ -20,6 +20,7 @@ internal fun androidBrowserAdBlockRepository(context: Context): BrowserAdBlockRe
         .build()
     return CachedBrowserAdBlockRepository(
         store = AndroidBrowserFilterStore(context),
+        compileFilter = NativeFilter::compile,
         fetch = { list, cached ->
             val request = Request.Builder().url(list.url).apply {
                 cached?.etag?.let { header("If-None-Match", it) }

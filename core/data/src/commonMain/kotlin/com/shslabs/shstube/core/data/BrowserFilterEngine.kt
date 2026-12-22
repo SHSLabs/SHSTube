@@ -2,6 +2,7 @@ package com.shslabs.shstube.core.data
 
 internal interface NetworkFilter {
     val ruleCount: Int
+    val native: Boolean get() = false
     fun shouldBlock(url: String, pageHost: String, type: BrowserResourceType, thirdParty: Boolean): Boolean
 }
 
@@ -101,9 +102,15 @@ internal class BrowserFilterEngine private constructor(private val rules: List<R
             "object" to BrowserResourceType.OBJECT, "other" to BrowserResourceType.OTHER,
         )
 
+        private fun candidates(text: String) = text.lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith('!') && !it.startsWith('[') && '#' !in it }
+
+        // Probe a subscription without allocating a second full matcher before the native install.
+        fun hasNetworkRules(text: String, minimum: Int) = candidates(text).distinct()
+            .mapNotNull(::parseRule).take(minimum).count() == minimum
+
         fun parse(texts: List<String>): BrowserFilterEngine {
-            val lines = texts.asSequence().flatMap { it.lineSequence() }.map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith('!') && !it.startsWith('[') && '#' !in it }.toSet()
+            val lines = texts.asSequence().flatMap(::candidates).toSet()
             val disabled = lines.filter { it.substringAfterLast('$', "").split(',').contains("badfilter") }
                 .map { line ->
                     val options = line.substringAfterLast('$').split(',').filterNot { it == "badfilter" }

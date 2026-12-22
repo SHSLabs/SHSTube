@@ -29,7 +29,7 @@ internal fun BrowserPreferences() {
             state.updateFailed -> "Update incomplete · ${state.ruleCount} rules active"
             else -> "${state.ruleCount} network rules · Tap to update"
         }
-        NavRow(QtIcons.Public, "Kotlin filter engine", status) {
+        NavRow(QtIcons.Public, if (state.native) "adblock-rust" else "Kotlin filter engine", status) {
             if (!state.updating) change { repo.refreshIfDue(force = true) }
         }
         RowDivider()

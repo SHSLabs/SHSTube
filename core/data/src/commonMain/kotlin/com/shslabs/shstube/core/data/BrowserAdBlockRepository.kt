@@ -22,6 +22,7 @@ data class BrowserAdBlockState(
     val updating: Boolean = false,
     val updateFailed: Boolean = false,
     val lastUpdated: Long? = null,
+    val native: Boolean = false,
 ) {
     fun enabledFor(url: String): Boolean = browserHost(url)?.let { it !in allowedHosts } == true
 }

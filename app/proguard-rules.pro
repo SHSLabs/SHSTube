@@ -18,6 +18,7 @@
 
 # libtorrent4j JNI names and native-pointer fields must survive shrinking.
 -keep class org.libtorrent4j.swig.** { *; }
+-keep class com.shslabs.shstube.core.data.NativeFilter { *; }
 
 # OkHttp and coroutines ship consumer R8 rules; retain service-loader providers and atomic fields
 # explicitly as well, including in builds that repackage dependency resources.
