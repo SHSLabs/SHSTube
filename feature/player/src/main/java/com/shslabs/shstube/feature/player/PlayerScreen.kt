@@ -34,7 +34,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,15 +57,24 @@ import com.shslabs.shstube.core.designsystem.pressable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
+import com.shslabs.shstube.core.common.SubtitleSidecars
 import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.media.PlayerController
+import com.shslabs.shstube.core.model.SubtitleTrack
+import com.shslabs.shstube.core.playerui.CaptionMenu
+import com.shslabs.shstube.core.playerui.CaptionSheet
+import com.shslabs.shstube.core.playerui.CaptionStyleSheet
 import com.shslabs.shstube.core.playerui.FullscreenEffect
 import com.shslabs.shstube.core.playerui.SeekBar
 import com.shslabs.shstube.core.playerui.SpeedButton
 import com.shslabs.shstube.core.playerui.VideoPlayerBox
 import com.shslabs.shstube.core.playerui.AutoPipEffect
 import com.shslabs.shstube.core.playerui.LocalPipMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.io.File
+import java.net.URI
 
 @Composable
 fun PlayerScreen(onBack: () -> Unit, onPip: () -> Unit = {}) {
@@ -83,10 +94,23 @@ fun PlayerScreen(onBack: () -> Unit, onPip: () -> Unit = {}) {
     }
     BackHandler(!fullscreen) { leave() }
     val current = state.current ?: return
+    val captions = key(current.occurrenceId, current.uri) {
+        val tracks by produceState(emptyList<SubtitleTrack>()) {
+            if (current.isVideo && current.uri.startsWith("file:")) value = withContext(Dispatchers.IO) {
+                runCatching { SubtitleSidecars.tracks(File(URI(current.uri))) }.getOrDefault(emptyList())
+            }
+        }
+        if (tracks.isEmpty()) null else CaptionMenu(tracks, tracks.firstOrNull { it.url == current.subtitleUri }) { track ->
+            val playing = controller.state.value.current
+            if (playing?.occurrenceId == current.occurrenceId && playing.subtitleUri != track?.url) {
+                controller.replaceCurrent(playing.copy(subtitleUri = track?.url, startPositionMs = controller.currentPositionMs))
+            }
+        }
+    }
 
     if (fullscreen || inPip) {
         VideoPlayerBox(controller, state, Modifier.fillMaxSize(), fullscreen = true, onToggleFullscreen = { fullscreen = false },
-            overlayControls = !inPip, onRetry = controller::reloadCurrent, onPip = { leave(toPip = true) })
+            overlayControls = !inPip, onRetry = controller::reloadCurrent, onPip = { leave(toPip = true) }, captions = captions)
         return
     }
     val showVideo = current.isVideo && !state.audioOnly
@@ -101,6 +125,15 @@ fun PlayerScreen(onBack: () -> Unit, onPip: () -> Unit = {}) {
             QtIconButton(QtIcons.ExpandMore, "Collapse", { leave() })
             Text(if (state.queue.size > 1) "${state.index + 1} / ${state.queue.size}" else "", Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (showVideo && captions != null) {
+                var picker by remember(current.occurrenceId) { mutableStateOf(false) }
+                var style by remember(current.occurrenceId) { mutableStateOf(false) }
+                IconButton({ picker = true }, Modifier.size(MaterialTheme.spacing.xxxxxl)) {
+                    Icon(QtIcons.ClosedCaption, "Captions: ${captions.selected?.label ?: "Off"}")
+                }
+                if (picker) CaptionSheet(captions, onDismiss = { picker = false }, onStyle = { picker = false; style = true })
+                if (style) CaptionStyleSheet { style = false }
+            }
         }
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
             if (showVideo) {

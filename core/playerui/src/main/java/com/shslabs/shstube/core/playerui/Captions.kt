@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.pressable
+import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.media.PlayerController
 import com.shslabs.shstube.core.model.SubtitleTrack
 
@@ -92,13 +95,14 @@ fun StyledCaption(text: String, style: CaptionStyle, base: androidx.compose.ui.u
 /** "Captions": Off and every track, as on YouTube. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun CaptionSheet(menu: CaptionMenu, onDismiss: () -> Unit, onStyle: () -> Unit) {
+fun CaptionSheet(menu: CaptionMenu, onDismiss: () -> Unit, onStyle: () -> Unit) {
+    val space = MaterialTheme.spacing
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(start = space.xxl, end = space.md, bottom = space.sm), verticalAlignment = Alignment.CenterVertically) {
             Text("Captions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            androidx.compose.material3.TextButton(onClick = onStyle) { Text("Caption style") }
+            androidx.compose.material3.TextButton(onClick = onStyle, shape = MaterialTheme.shapes.medium) { Text("Caption style") }
         }
-        LazyColumn(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+        LazyColumn(Modifier.navigationBarsPadding().padding(bottom = space.md)) {
             item { CaptionChoice("Off", menu.selected == null) { menu.onSelect(null); onDismiss() } }
             items(menu.tracks, key = { it.url }) { t -> CaptionChoice(t.label, menu.selected?.url == t.url) { menu.onSelect(t); onDismiss() } }
         }
@@ -107,13 +111,14 @@ internal fun CaptionSheet(menu: CaptionMenu, onDismiss: () -> Unit, onStyle: () 
 
 @Composable
 private fun CaptionChoice(title: String, selected: Boolean, onClick: () -> Unit) {
+    val space = MaterialTheme.spacing
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).pressable(scaleDown = 0.98f, onClick = onClick).padding(horizontal = 20.dp),
+        Modifier.fillMaxWidth().heightIn(min = space.xxxxxl).selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = space.xl),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(4.dp))
-        Icon(QtIcons.Check, null, tint = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent, modifier = Modifier.size(22.dp))
-        Column(Modifier.weight(1f).padding(start = 20.dp)) { Text(title, style = MaterialTheme.typography.bodyLarge) }
+        if (selected) Icon(QtIcons.Check, null, modifier = Modifier.size(space.xxl)) else Spacer(Modifier.width(space.xxl))
+        Text(title, Modifier.weight(1f).padding(start = space.xl), style = MaterialTheme.typography.bodyLarge)
     }
 }
 
