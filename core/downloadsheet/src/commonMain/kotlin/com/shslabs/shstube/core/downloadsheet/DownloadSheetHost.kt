@@ -92,7 +92,8 @@ fun DownloadSheetHost(
     var cut by remember(t) { mutableStateOf<LongRange?>(null) }
     val durationMs = ui.durationSec * 1000
     var deepSearching by remember(t) { mutableStateOf(t is SheetTarget.Page && t.browserFirst && onDeepSearch != null) }
-    val notFound = !ui.loading && ui.options.isEmpty() && ui.error != null && !ui.isLive && !ui.gone && t is SheetTarget.Page
+    // A failed song lookup should retain its audio-only retry and catalog metadata.
+    val notFound = !ui.loading && ui.options.isEmpty() && ui.error != null && !ui.isLive && !ui.gone && t is SheetTarget.Page && t.song == null
     LaunchedEffect(t, notFound) {
         val page = ui.pageUrl ?: (t as? SheetTarget.Page)?.url
         if (!notFound || onDeepSearch == null || page == null) return@LaunchedEffect

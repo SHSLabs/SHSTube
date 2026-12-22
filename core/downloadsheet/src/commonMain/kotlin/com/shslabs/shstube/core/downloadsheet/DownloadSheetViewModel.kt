@@ -115,7 +115,11 @@ class DownloadSheetViewModel(
     private var loadedFor: SheetTarget? = null
 
     fun load(target: SheetTarget) {
-        if (loadedFor == target && _ui.value.error == null) return
+        if (loadedFor == target && _ui.value.error == null) {
+            // Opening the same page again begins a new download, even when its formats are cached.
+            selectCaptions(null)
+            return
+        }
         loadedFor = target
         sizeChecked.clear()
         job?.cancel()

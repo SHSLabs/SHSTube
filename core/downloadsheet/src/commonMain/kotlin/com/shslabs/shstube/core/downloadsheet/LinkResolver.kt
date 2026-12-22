@@ -7,7 +7,6 @@ import com.shslabs.shstube.core.extractor.WebMediaFinder
 import com.shslabs.shstube.core.model.ItemKind
 import com.shslabs.shstube.core.model.MusicSource
 import com.shslabs.shstube.core.model.MusicTrack
-import com.shslabs.shstube.core.model.FormatKind
 
 /**
  * A link's download choices, from any site: YouTube through its extractor, sites with their own reader, the page's
@@ -27,9 +26,9 @@ class LinkResolver(
         val page = try { universal.extract(url) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
-        val formats = page?.options.orEmpty().filter { it.kind == FormatKind.AUDIO }
+        val formats = page?.options.orEmpty().songFormats()
         val result = if (formats.isNotEmpty()) SheetUi(loading = false, options = formats, headers = page?.headers.orEmpty())
-            else resolve(url).let { it.copy(options = it.options.filter { option -> option.kind == FormatKind.AUDIO }) }
+            else resolve(url).let { it.copy(options = it.options.songFormats()) }
         val artist = song.credits.joinToString { it.name }
         return result.copy(pageUrl = url, title = if (artist.isBlank()) song.title else "$artist - ${song.title}",
             thumbnail = song.artwork.firstOrNull()?.url ?: page?.thumbnail ?: result.thumbnail,

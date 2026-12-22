@@ -10,6 +10,14 @@ class AudioFormatsTest {
         DownloadOption(id, FormatKind.AUDIO, id, "", ext, "audio/$ext", "https://x/$id", bitrate = kbps, extractAudio = extract)
     private fun video(id: String) = DownloadOption(id, FormatKind.VIDEO, id, "", "mp4", "video/mp4", "https://x/$id", height = 720)
 
+    @Test fun songPickerOffersTaggableAudioFirstWithoutDiscardingOtherBitrates() {
+        val source = listOf(video("v"), audio("opus", "webm", 160), audio("low", "m4a", 48), audio("best", "m4a", 128))
+        val formats = source.songFormats()
+        assertEquals(listOf("best", "low", "opus"), formats.map { it.id })
+        assertEquals(listOf("best", "mp3-best"), withMp3(formats).take(2).map { it.id })
+        assertEquals(BatchDownloader.pick(source, BatchQuality.AUDIO), formats.first())
+    }
+
     @Test
     fun mp3ComesFromTheBestAacAndSitsSecond() {
         val out = withMp3(listOf(audio("opus", "webm", 160), audio("aac", "m4a", 128), audio("aac-low", "m4a", 48), video("v")))

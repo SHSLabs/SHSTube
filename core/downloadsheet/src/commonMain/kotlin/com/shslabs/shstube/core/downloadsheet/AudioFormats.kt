@@ -6,6 +6,10 @@ import com.shslabs.shstube.core.model.FormatKind
 /** Bitrate of the MP3s we make: transparent for the AAC/Opus sources sites serve (≤ 160K), half the size of 320K. */
 internal const val MP3_KBPS = 192
 
+/** Put the best taggable M4A next to the MP3 choice. Keep other native bitrates in All formats. */
+internal fun List<DownloadOption>.songFormats() = filter { it.kind == FormatKind.AUDIO }
+    .sortedWith(compareBy({ it.extractAudio }, { it.ext != "m4a" }, { -it.bitrate }))
+
 /**
  * Audio formats made on the phone from the site's best audio, by the file extension the download asks for (see
  * DownloadEngine.finish): MP3 at three bitrates (LAME), AAC as a plain .aac stream and Opus in an .opus (Ogg) file
