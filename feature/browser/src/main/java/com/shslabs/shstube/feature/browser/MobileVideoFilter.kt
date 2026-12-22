@@ -1,0 +1,41 @@
+package com.shslabs.shstube.feature.browser
+
+/** Only the top-level mobile player. Keep content, caption and media requests untouched. */
+internal const val MOBILE_VIDEO_FILTER = """
+(function(){
+ if(window!==top || location.origin!=='https://m.youtube.com' || window.__qtMobileFilter ||
+    !window.QtPlayback || !QtPlayback.filterMobileVideo()) return;
+ window.__qtMobileFilter=true;
+ function strip(response){
+   if(response && typeof response==='object'){
+     delete response.adPlacements; delete response.playerAds; delete response.adSlots;
+   }
+   return response;
+ }
+ try {
+   var initial=strip(window.ytInitialPlayerResponse);
+   Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,
+     get:function(){return initial;},set:function(value){initial=strip(value);}});
+ } catch(e){}
+ var json=Response.prototype.json;
+ Response.prototype.json=function(){
+   var result=json.apply(this,arguments);
+   return /^https:\/\/m\.youtube\.com\/youtubei\/v1\/player(?:\?|$)/.test(this.url) ? result.then(strip) : result;
+ };
+ function install(){
+   var style=document.createElement('style');
+   style.textContent='ytm-promoted-sparkles-web-renderer,ytm-promoted-video-renderer,ytm-ad-slot-renderer,ytm-companion-slot-renderer,ytm-display-ad-renderer,ytm-banner-promo-renderer,.ytp-ad-overlay-container,ytm-enforcement-message-view-model{display:none!important}';
+   document.documentElement.appendChild(style);
+   var scheduled=false;
+   function skip(){
+     scheduled=false;
+     var button=document.querySelector('.ad-showing .ytp-skip-ad-button,.ad-showing .ytp-ad-skip-button-modern,.ad-showing .ytp-ad-skip-button');
+     if(button && !button.disabled && button.offsetWidth) button.click();
+   }
+   new MutationObserver(function(){if(!scheduled){scheduled=true;requestAnimationFrame(skip);}})
+     .observe(document.documentElement,{childList:true,subtree:true});
+   skip();
+ }
+ if(document.documentElement) install(); else document.addEventListener('DOMContentLoaded',install,{once:true});
+})();
+"""

@@ -14,6 +14,7 @@ internal data class BrowserFilterCopy(val text: String, val etag: String? = null
 internal data class BrowserFilterResponse(val notModified: Boolean, val copy: BrowserFilterCopy? = null)
 
 internal interface BrowserFilterStore {
+    var options: BrowserOptions
     var lastChecked: Long
     var lastUpdated: Long
     var allowedHosts: Set<String>
@@ -31,13 +32,23 @@ internal class CachedBrowserAdBlockRepository(
 ) : BrowserAdBlockRepository {
     private val mutex = Mutex()
     private val allowMutex = Mutex()
-    private val _state = MutableStateFlow(BrowserAdBlockState(allowedHosts = store.allowedHosts, lastUpdated = store.lastUpdated.takeIf { it > 0 }))
+    private val _state = MutableStateFlow(BrowserAdBlockState(options = store.options, allowedHosts = store.allowedHosts, lastUpdated = store.lastUpdated.takeIf { it > 0 }))
     override val state = _state.asStateFlow()
-    @Volatile private var engine = BrowserFilterEngine.parse(emptyList())
+    @Volatile private var engine: NetworkFilter = BrowserFilterEngine.parse(emptyList())
     private var loaded = false
     private val copies = mutableMapOf<String, BrowserFilterCopy>()
 
-    override suspend fun refreshIfDue() = withContext(Dispatchers.IO) {
+    override suspend fun configure(options: BrowserOptions) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            require(options.custom.length <= 32768)
+            val changed = state.value.options.custom != options.custom
+            store.options = options
+            _state.update { it.copy(options = options) }
+            if (changed) publish()
+        }
+    }
+
+    override suspend fun refreshIfDue(force: Boolean) = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!loaded) {
                 LISTS.forEach { list ->
@@ -53,7 +64,7 @@ internal class CachedBrowserAdBlockRepository(
             val time = now()
             // Persist attempts, not only successes: offline launches must not retry more than daily.
             val checked = store.lastChecked
-            if (checked > 0 && (time < checked || time - checked < UPDATE_INTERVAL)) return@withLock
+            if (!force && checked > 0 && (time < checked || time - checked < UPDATE_INTERVAL)) return@withLock
             store.lastChecked = time
             _state.update { it.copy(updating = true, updateFailed = false) }
             var failed = false
@@ -102,13 +113,13 @@ internal class CachedBrowserAdBlockRepository(
     }
 
     private fun publish() {
-        val next = BrowserFilterEngine.parse(copies.values.map { it.text })
+        val next = BrowserFilterEngine.parse(copies.values.map { it.text } + state.value.options.custom)
         engine = next
         _state.update { it.copy(ruleCount = next.ruleCount, loading = false) }
     }
 
     private fun valid(text: String): Boolean = text.length in 1024..MAX_LIST_BYTES &&
-        text.lineSequence().firstOrNull()?.trim()?.startsWith("[Adblock Plus") == true &&
+        (text.startsWith("[Adblock Plus") || text.startsWith("! Title: uBlock filters")) &&
         BrowserFilterEngine.parse(listOf(text)).ruleCount >= 100
 
     companion object {
@@ -118,6 +129,8 @@ internal class CachedBrowserAdBlockRepository(
         val LISTS = listOf(
             BrowserFilterList("easylist", "https://easylist.to/easylist/easylist.txt"),
             BrowserFilterList("easyprivacy", "https://easylist.to/easylist/easyprivacy.txt"),
+            BrowserFilterList("ublock", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt"),
+            BrowserFilterList("ublock-privacy", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt"),
         )
     }
 }

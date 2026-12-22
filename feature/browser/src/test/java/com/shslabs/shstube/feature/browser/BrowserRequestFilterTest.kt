@@ -106,7 +106,8 @@ class BrowserRequestFilterTest {
         override val state = MutableStateFlow(BrowserAdBlockState())
         var block = true
         val requests = mutableListOf<Request>()
-        override suspend fun refreshIfDue() = Unit
+        override suspend fun refreshIfDue(force: Boolean) = Unit
+        override suspend fun configure(options: com.shslabs.shstube.core.data.BrowserOptions) { state.value = state.value.copy(options = options) }
         override suspend fun setAllowed(siteUrl: String, allowed: Boolean) = Unit
         override fun shouldBlock(url: String, pageUrl: String, type: BrowserResourceType, initiatorUrl: String): Boolean {
             requests += Request(url, pageUrl, type, initiatorUrl)

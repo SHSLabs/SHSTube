@@ -165,6 +165,8 @@ fun SettingsScreen(actions: SettingsActions) {
                     NavRow(QtIcons.Apps, "App uninstaller", onClick = actions.appManager)
                 }
             }
+            item { GroupLabel("Browser and ad blocking") }
+            item { BrowserPreferences() }
             item { GroupLabel("Privacy") }
             item {
                 SettingsGroup {

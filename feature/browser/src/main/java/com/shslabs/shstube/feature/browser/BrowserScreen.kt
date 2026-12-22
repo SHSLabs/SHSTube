@@ -85,6 +85,8 @@ private const val BACKGROUND_PLAY_JS = """
 (function(){try{
  if(window.__qtPauseMedia)return;
  function enabled(){return QtPlayback.enabled();}
+ var focused=document.hasFocus.bind(document);
+ document.hasFocus=function(){return enabled()||focused();};
  function pause(root){
   root.querySelectorAll('video,audio').forEach(function(v){v.pause();});
   root.querySelectorAll('*').forEach(function(el){try{
@@ -557,11 +559,18 @@ internal fun BrowserPage(
                         // QuickTube never sees passwords.
                         if (!silent) addJavascriptInterface(object {
                             @JavascriptInterface
-                            fun enabled(): Boolean = isActive
+                            fun enabled(): Boolean = isActive && vm.adBlockState.value.options.background
+
+                            @JavascriptInterface
+                            fun filterMobileVideo(): Boolean {
+                                val state = vm.adBlockState.value
+                                return state.options.youtube && state.enabledFor("https://m.youtube.com")
+                            }
                         }, "QtPlayback")
                         // Run the detector and playback policy in every frame from the very start.
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                             if (!silent) WebViewCompat.addDocumentStartJavaScript(this, BACKGROUND_PLAY_JS, setOf("*"))
+                            if (!silent) WebViewCompat.addDocumentStartJavaScript(this, MOBILE_VIDEO_FILTER, setOf("https://m.youtube.com"))
                             WebViewCompat.addDocumentStartJavaScript(this, SNIFF_JS, setOf("*"))
                             if (silent) WebViewCompat.addDocumentStartJavaScript(this, SILENT_JS, setOf("*"))
                         }
@@ -644,6 +653,7 @@ internal fun BrowserPage(
                                 // (swiped away, killed in the background) would be lost. Save them as soon as a page is in.
                                 if (privateProfileName == null) CookieManager.getInstance().flush()
                                 if (!silent) view.evaluateJavascript(BACKGROUND_PLAY_JS, null)
+                                if (!silent && android.net.Uri.parse(url).host == "m.youtube.com") view.evaluateJavascript(MOBILE_VIDEO_FILTER, null)
                                 if (silent) view.evaluateJavascript(SILENT_JS, null)
                                 view.evaluateJavascript(SNIFF_JS, null)
                                 grabHtml(view, vm)
@@ -832,7 +842,11 @@ internal fun BrowserPage(
         }
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-        handoffPlayback()
+        if (vm.adBlockState.value.options.background) handoffPlayback()
+        else {
+            webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
+            webView?.onPause()
+        }
         if (privateProfileName == null) CookieManager.getInstance().flush()
         webView?.saveState(navigationState)
         saveNavigation(Bundle(navigationState))

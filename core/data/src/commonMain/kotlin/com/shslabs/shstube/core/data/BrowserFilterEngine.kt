@@ -1,13 +1,18 @@
 package com.shslabs.shstube.core.data
 
+internal interface NetworkFilter {
+    val ruleCount: Int
+    fun shouldBlock(url: String, pageHost: String, type: BrowserResourceType, thirdParty: Boolean): Boolean
+}
+
 /**
  * Independently implemented ABP/uBO network-rule subset for EasyList and EasyPrivacy.
  * Supports URL/domain anchors, separators, wildcards, regexes, exceptions, resource types,
  * domain restrictions, first/third-party, important and badfilter. Cosmetic/scriptlet rules
  * and unknown modifiers are deliberately skipped, never broadened into unconditional blocks.
  */
-internal class BrowserFilterEngine private constructor(private val rules: List<Rule>) {
-    val ruleCount get() = rules.size
+internal class BrowserFilterEngine private constructor(private val rules: List<Rule>) : NetworkFilter {
+    override val ruleCount get() = rules.size
     private val domains = mutableMapOf<String, MutableList<Rule>>()
     private val tokens = mutableMapOf<String, MutableList<Rule>>()
     private val fallback = mutableListOf<Rule>()
@@ -22,7 +27,7 @@ internal class BrowserFilterEngine private constructor(private val rules: List<R
         }
     }
 
-    fun shouldBlock(url: String, pageHost: String, type: BrowserResourceType, thirdParty: Boolean): Boolean {
+    override fun shouldBlock(url: String, pageHost: String, type: BrowserResourceType, thirdParty: Boolean): Boolean {
         val host = browserHost(url) ?: return false
         val lower = url.lowercase()
         var blocked = false

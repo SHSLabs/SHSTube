@@ -319,7 +319,7 @@ class BrowserViewModel(
 
     /** Automatic lifecycle handoff runs synchronously, before the tab's ViewModel or WebView can be destroyed. */
     fun continueInBackground(): Boolean {
-        if (!recordHistory) return false
+        if (!recordHistory || !adBlockState.value.options.background) return false
         val page = _ui.value
         val video = page.mainVideo?.takeIf { it.playing && !it.muted } ?: return false
         // A native player started after this page must not be replaced by a stale page report.

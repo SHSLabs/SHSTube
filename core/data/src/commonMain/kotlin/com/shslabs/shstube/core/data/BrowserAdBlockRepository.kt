@@ -6,12 +6,16 @@ import java.net.URI
 /** Browser-only network filtering; no requests from extractors, downloads or players pass through here. */
 interface BrowserAdBlockRepository {
     val state: StateFlow<BrowserAdBlockState>
-    suspend fun refreshIfDue()
+    suspend fun refreshIfDue(force: Boolean = false)
+    suspend fun configure(options: BrowserOptions)
     suspend fun setAllowed(siteUrl: String, allowed: Boolean)
     fun shouldBlock(url: String, pageUrl: String, type: BrowserResourceType, initiatorUrl: String = pageUrl): Boolean
 }
 
+data class BrowserOptions(val custom: String = "", val youtube: Boolean = true, val background: Boolean = true)
+
 data class BrowserAdBlockState(
+    val options: BrowserOptions = BrowserOptions(),
     val allowedHosts: Set<String> = emptySet(),
     val ruleCount: Int = 0,
     val loading: Boolean = true,
