@@ -144,6 +144,20 @@ class PlayerController(
 
     private var connectionGeneration = 0L
     private val main = Handler(Looper.getMainLooper())
+    private fun connectionFailed() {
+        connecting = false
+        pending.clear()
+        restoreStarted = false
+        _state.update { it.copy(error = "Could not connect to playback service", isBuffering = false) }
+    }
+
+    private fun dispatch(controller: MediaController, action: (MediaController) -> Unit) {
+        try { action(controller) } catch (failure: RuntimeException) {
+            android.util.Log.e("PlayerController", "Playback request failed", failure)
+            _state.update { it.copy(error = "The player request could not be completed", isBuffering = false) }
+        }
+    }
+
     private fun withController(block: (MediaController) -> Unit) {
         if (Looper.myLooper() != main.looper) {
             main.post { withController(block) }
@@ -151,19 +165,16 @@ class PlayerController(
         }
         val c = _player.value as? MediaController
         if (c != null) {
-            try { block(c) } catch (failure: RuntimeException) {
-                android.util.Log.e("PlayerController", "Playback request failed", failure)
-                _state.update { it.copy(error = "The player request could not be completed", isBuffering = false) }
-            }
+            dispatch(c, block)
             return
         }
         pending += block
         if (connecting) return
         connecting = true
         val generation = ++connectionGeneration
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token)
-            .setListener(object : MediaController.Listener {
+        val future = try {
+            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            MediaController.Builder(context, token).setListener(object : MediaController.Listener {
                 override fun onDisconnected(controller: MediaController) {
                     if (_player.value !== controller) return
                     flushListening()
@@ -182,6 +193,11 @@ class PlayerController(
                     controller.release()
                 }
             }).buildAsync()
+        } catch (failure: RuntimeException) {
+            android.util.Log.e("PlayerController", "Playback service unavailable", failure)
+            connectionFailed()
+            return
+        }
         future.addListener({
             if (generation != connectionGeneration) {
                 runCatching { future.get() }.getOrNull()?.release()
@@ -189,32 +205,27 @@ class PlayerController(
             }
             connecting = false
             val controller = runCatching { future.get() }.getOrNull()
-            if (controller == null) {
-                _state.update { it.copy(error = "Could not connect to playback service", isBuffering = false) }
-                pending.clear()
-                restoreStarted = false
+            if (controller == null || !controller.isConnected) {
+                controller?.release()
+                connectionFailed()
                 return@addListener
             }
             controller.addListener(listener)
             _player.value = controller
             // A recreated service has no timeline, but this process may still own the logical queue.
             // Rebind it paused before applying new user commands; never restart background audio implicitly.
-            if (controller.mediaItemCount == 0 && queue.isNotEmpty()) {
+            if (controller.mediaItemCount == 0 && queue.isNotEmpty()) dispatch(controller) {
                 val saved = _state.value
                 val index = queue.indexOfFirst { it.occurrenceId == saved.current?.occurrenceId }.coerceAtLeast(0)
                 controller.setMediaItems(queue.map { it.toMediaItem() }, index, saved.positionMs.coerceAtLeast(0))
                 controller.repeatMode = saved.repeatMode
                 controller.shuffleModeEnabled = saved.shuffle
-                controller.playbackParameters = PlaybackParameters(saved.speed)
+                controller.playbackParameters = PlaybackParameters(saved.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 3f) ?: 1f)
                 setAudioOnlyInternal(controller, saved.audioOnly)
                 controller.pause()
                 sync(controller)
             }
-            pending.toList().also { pending.clear() }.forEach { action ->
-                runCatching { action(controller) }.onFailure {
-                    _state.update { state -> state.copy(error = "The player request could not be completed") }
-                }
-            }
+            pending.toList().also { pending.clear() }.forEach { action -> dispatch(controller, action) }
             startTicker()
         }, java.util.concurrent.Executor { main.post(it) })
     }
