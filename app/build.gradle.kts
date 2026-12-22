@@ -75,6 +75,7 @@ android {
         }
     }
     buildFeatures { buildConfig = true }
+    testOptions.unitTests.isIncludeAndroidResources = true
 
     // One APK per CPU type (each ~35% smaller: the bundled Python runtime is per-ABI), plus a universal one.
     // The in-app updater downloads the one matching the phone; the universal APK stays for manual installs.
@@ -95,6 +96,11 @@ android {
         jniLibs.excludes += listOf("libavcodec.so", "libavutil.so", "libswresample.so", "libswscale.so", "libmedia3ext.so")
             .map { "**/$it" }
     }
+}
+
+// This test starts the real Application, including its background network workers.
+if (providers.environmentVariable("SHSTUBE_LIVE").orNull != "1") {
+    tasks.withType<Test>().configureEach { exclude("**/ApplicationPlaybackTest.class") }
 }
 
 dependencies {
@@ -139,6 +145,7 @@ dependencies {
     implementation(libs.coil.video)
 
     testImplementation(libs.junit)
+    testImplementation("org.robolectric:robolectric:4.18.1")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

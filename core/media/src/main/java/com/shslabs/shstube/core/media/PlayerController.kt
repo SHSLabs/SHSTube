@@ -106,7 +106,9 @@ class PlayerController(
     private val musicRepository: MusicRepository? = null,
     private val musicHistory: com.shslabs.shstube.core.data.music.MusicHistoryBoundary? = null,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + kotlinx.coroutines.CoroutineExceptionHandler { _, failure ->
+        android.util.Log.e("PlayerController", "Playback observer failed: ${failure.javaClass.name}")
+    })
     /** Settings → Player, kept current for synchronous reads. */
     @Volatile var prefs = AppSettings()
         private set

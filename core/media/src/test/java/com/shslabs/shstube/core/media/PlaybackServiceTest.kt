@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.time.Duration
 
-/** Exercise the real service, preloader, session callback and controller without network or codecs. */
+/** Exercise the service, preloader, session callback and controller. Live CDN reads require opt-in. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PlaybackServiceTest {
@@ -61,12 +61,33 @@ class PlaybackServiceTest {
             assertFalse(state.starting)
             assertEquals(items.first(), state.current)
             assertTrue(state.isPlaying)
+            // Construction alone does not execute RemoteViews operations. Apply the posted
+            // notification as System UI would, including the timestamp and transport views.
+            val manager = app.getSystemService(android.app.NotificationManager::class.java)
+            val notification = checkNotNull(shadowOf(manager).getNotification(PlaybackNotificationProvider.NOTIFICATION_ID))
+            assertEquals(R.drawable.ic_shs_notification, notification.smallIcon.resId)
+            val view = checkNotNull(notification.bigContentView).apply(app, android.widget.FrameLayout(app))
+            assertEquals("One", view.findViewById<android.widget.TextView>(R.id.playback_title).text.toString())
+            assertNotNull(view.findViewById<android.view.View>(R.id.playback_toggle))
             fun action(command: String) {
                 service.onStartCommand(Intent(command), 0, 1)
                 main.idleFor(Duration.ofMillis(25))
             }
+            val delete = shadowOf(checkNotNull(notification.deleteIntent)).savedIntent
+            assertEquals(PlaybackNotificationProvider.ACTION_DISMISS, delete.action)
+            service.onStartCommand(delete, 0, 1)
+            assertTrue(user.state.value.playWhenReady)
             action(PlaybackNotificationProvider.ACTION_TOGGLE)
             assertFalse(user.state.value.playWhenReady)
+            val paused = checkNotNull(shadowOf(manager).getNotification(PlaybackNotificationProvider.NOTIFICATION_ID))
+            val pausedView = checkNotNull(paused.bigContentView).apply(app, android.widget.FrameLayout(app))
+            assertEquals("02:00", pausedView.findViewById<android.widget.TextView>(R.id.playback_duration).text.toString())
+            assertTrue(pausedView.findViewById<android.view.View>(R.id.playback_seek_2).performClick())
+            val seek = generateSequence { shadowOf(app).nextStartedService }
+                .first { it.action == PlaybackNotificationProvider.ACTION_SEEK }
+            service.onStartCommand(seek, 0, 1)
+            main.idleFor(Duration.ofMillis(25))
+            assertEquals(60_000L, user.state.value.positionMs)
             user.seekTo(450)
             user.setRepeat(androidx.media3.common.Player.REPEAT_MODE_ALL)
             user.setShuffle(true)
@@ -85,6 +106,51 @@ class PlaybackServiceTest {
             assertEquals(items.reversed(), user.state.value.queue)
             action(PlaybackNotificationProvider.ACTION_STOP)
             assertTrue(user.state.value.queue.isEmpty())
+            user.play(items)
+            main.idleFor(Duration.ofMillis(25))
+            assertTrue(user.state.value.playWhenReady)
+            action(PlaybackNotificationProvider.ACTION_TOGGLE)
+            service.onStartCommand(delete, 0, 1)
+            main.idleFor(Duration.ofMillis(25))
+            assertTrue(user.state.value.queue.isEmpty())
+        } finally { lifecycle.destroy(); stopKoin() }
+    }
+
+    /** Supply a fresh yt-dlp -J response for the public Blender short. Never print or store media URLs. */
+    @Test fun liveSplitStreamsReachTheMedia3TrackSelector() {
+        val path = System.getenv("SHSTUBE_LIVE_SPLIT_JSON")
+        org.junit.Assume.assumeTrue(path != null)
+        val root = org.json.JSONObject(File(checkNotNull(path)).readText())
+        val formats = root.getJSONArray("formats")
+        fun stream(id: String) = (0 until formats.length()).map { formats.getJSONObject(it) }
+            .single { it.getString("format_id") == id }
+        val video = stream("298")
+        val headers = video.getJSONObject("http_headers")
+        val item = PlayItem("split", video.getString("url"), "Split streams", audioUri = stream("140").getString("url"),
+            httpHeaders = listOf("User-Agent", "Accept", "Accept-Language").associateWith { headers.getString(it) })
+        val app = RuntimeEnvironment.getApplication()
+        val user = PlayerController(app)
+        startKoin { modules(module { single { user } }) }
+        val lifecycle = Robolectric.buildService(PlaybackService::class.java)
+        val main = shadowOf(Looper.getMainLooper())
+        try {
+            val service = lifecycle.create().get()
+            val component = ComponentName(app, PlaybackService::class.java)
+            val intent = Intent(androidx.media3.session.MediaSessionService.SERVICE_INTERFACE).setComponent(component)
+            shadowOf(app).setComponentNameAndServiceForBindService(component, service.onBind(intent))
+            val player = checkNotNull(PlaybackService.exo)
+            user.play(listOf(item))
+            val deadline = System.nanoTime() + 65_000_000_000L
+            while (System.nanoTime() < deadline && player.currentTracks.isEmpty && player.playerError == null) {
+                main.idleFor(Duration.ofMillis(5))
+                Thread.sleep(5)
+            }
+            val tracks = player.currentTracks.groups.map { it.getTrackFormat(0).sampleMimeType }
+            val failure = player.playerError?.let { generateSequence<Throwable>(it) { t -> t.cause }.map { t -> t.javaClass.simpleName }.toList() }
+            println("Media3 split tracks: $tracks; duration: ${player.duration} ms; errors: $failure")
+            assertTrue("Media3 video track", "video/avc" in tracks)
+            assertTrue("Media3 audio track", "audio/mp4a-latm" in tracks)
+            assertTrue(player.duration > 0)
         } finally { lifecycle.destroy(); stopKoin() }
     }
 
