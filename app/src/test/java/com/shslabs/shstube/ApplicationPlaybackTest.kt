@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Looper
 import androidx.media3.session.MediaSessionService
 import com.shslabs.shstube.core.data.BackupManager
+import com.shslabs.shstube.core.data.BrowserAdBlockRepository
+import com.shslabs.shstube.core.data.BrowserResourceType
 import com.shslabs.shstube.core.data.LibraryRepository
 import com.shslabs.shstube.core.data.MediaRepository
 import com.shslabs.shstube.core.data.LocalPlaylistRepository
@@ -114,15 +116,16 @@ class ApplicationPlaybackTest {
                 val now = System.currentTimeMillis()
                 songs.recordListening(song, "session", now - 9000, now, 9000, false)
                 assertEquals(song, songs.recentPlays.first().first().track)
-                settings.update { it.copy(downloadParts = 32, subtitleLanguages = "bn,en", musicDataSaver = true) }
+                settings.update { it.copy(downloadParts = 32, subtitleLanguages = "bn,en", musicDataSaver = true, reduceMeMotion = true) }
                 val snapshot = backup.export()
                 lists.delete(id)
                 songs.setFavorite(song, false)
-                settings.update { it.copy(downloadParts = 1, subtitleLanguages = "", musicDataSaver = false) }
+                settings.update { it.copy(downloadParts = 1, subtitleLanguages = "", musicDataSaver = false, reduceMeMotion = false) }
                 backup.import(snapshot)
                 assertEquals(32, settings.current().downloadParts)
                 assertEquals("bn,en", settings.current().subtitleLanguages)
                 assertTrue(settings.current().musicDataSaver)
+                assertTrue(settings.current().reduceMeMotion)
                 assertEquals(song, songs.favorites.first().single())
                 val list = lists.playlists.first().single { it.name == "Saved" }
                 app.get<LibraryRepository>().addLocalFile(DownloadTask(title = song.title, pageUrl = song.sourcePage,
@@ -134,6 +137,24 @@ class ApplicationPlaybackTest {
             // A logical qtaudio entry must resolve the exact completed file without a network lookup.
             play(MusicPlayback.item(restored))
             assertEquals(120_000L, player.state.value.durationMs)
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                // Simulate a recent update attempt with no disk copies. No HTTP request is due.
+                val filters = app.get<BrowserAdBlockRepository>()
+                app.getSharedPreferences("browser-ad-block", 0).edit().putLong("checked", System.currentTimeMillis()).commit()
+                filters.refreshIfDue()
+                val snapshot = filters.state.value
+                println("Bundled network rules: ${snapshot.ruleCount}, native=${snapshot.native}")
+                assertFalse(snapshot.loading)
+                assertNull(snapshot.lastUpdated)
+                assertTrue(snapshot.ruleCount > 100_000)
+                val ad = "https://securepubads.g.doubleclick.net/tag/js/gpt.js"
+                val site = "https://example.org/"
+                assertTrue(filters.shouldBlock(ad, site, BrowserResourceType.SCRIPT))
+                assertFalse(filters.shouldBlock(ad, site, BrowserResourceType.MEDIA))
+                filters.setAllowed(site, true)
+                assertFalse(filters.shouldBlock(ad, site, BrowserResourceType.SCRIPT))
+                filters.setAllowed(site, false)
+            }
             if (System.getenv("SHSTUBE_ANDROID_TRANSFERS") == "1") {
                 player.stop()
                 main.idleFor(Duration.ofMillis(100))

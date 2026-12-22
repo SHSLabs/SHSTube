@@ -35,6 +35,7 @@ internal class CachedBrowserAdBlockRepository(
     private val siteDomain: (String) -> String,
     private val now: () -> Long = System::currentTimeMillis,
     private val compileFilter: (List<String>) -> NetworkFilter = { BrowserFilterEngine.parse(it) },
+    private val bundled: (BrowserFilterList) -> String? = { null },
 ) : BrowserAdBlockRepository {
     private val mutex = Mutex()
     private val optionsMutex = Mutex()
@@ -55,18 +56,19 @@ internal class CachedBrowserAdBlockRepository(
             _state.update { it.copy(options = options) }
             changed
         }
-        if (recompile) mutex.withLock { publish() }
+        if (recompile) mutex.withLock { if (loaded) publish() }
     }
 
     override suspend fun refreshIfDue(force: Boolean) = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!loaded) {
                 LISTS.forEach { list ->
-                    try {
-                        store.read(list.id)?.takeIf { valid(list, it.text) }?.let { copies[list.id] = it }
-                    } catch (_: Exception) {
-                        // A missing or damaged cache must not prevent checking the other list.
-                    }
+                    // A damaged cache must not disable filtering on the first page, even offline.
+                    val saved = try { store.read(list.id)?.takeIf { valid(list, it.text) } }
+                        catch (_: Exception) { null }
+                    val source = saved ?: try { bundled(list)?.takeIf { valid(list, it) }?.let { BrowserFilterCopy(it) } }
+                        catch (_: Exception) { null }
+                    if (source != null) copies[list.id] = source
                 }
                 publish()
                 loaded = true
@@ -80,17 +82,21 @@ internal class CachedBrowserAdBlockRepository(
             store.lastChecked = time
             _state.update { it.copy(updating = true, updateFailed = false) }
             var failed = false
+            var changed = false
             try {
                 val limit = Semaphore(4)
                 val results = coroutineScope {
                     LISTS.map { list -> async { limit.withPermit { update(list, copies[list.id]) } } }.awaitAll()
                 }
                 LISTS.zip(results).forEach { (list, copy) ->
-                    if (copy == null) failed = true else copies[list.id] = copy
+                    if (copy == null) failed = true else {
+                        if (copy.text != copies[list.id]?.text) changed = true
+                        copies[list.id] = copy
+                    }
                 }
                 if (!failed) store.lastUpdated = time
             } finally {
-                publish()
+                if (changed) publish()
                 _state.update { it.copy(updating = false, updateFailed = failed, lastUpdated = store.lastUpdated.takeIf { value -> value > 0 }) }
             }
         }

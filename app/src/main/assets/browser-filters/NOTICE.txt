@@ -1,0 +1,17 @@
+SHS Tube offline browser filters, snapshot retrieved 2026-12-22 UTC
+
+These gzip files contain the original UTF-8 filter lists and their upstream
+notices, without edits. They are the source form of the rules. The Android
+browser uses them until it has validated newer copies. License: GNU GPL v3,
+included in GPL-3.0.txt. No warranty. The file names match the URLs below.
+
+EasyList and EasyPrivacy: The EasyList authors (https://easylist.to/).
+Used under the GPL v3 option of https://easylist.to/pages/licence.html.
+https://easylist-downloads.adblockplus.org/easylist.txt
+https://easylist-downloads.adblockplus.org/easyprivacy.txt
+
+All other lists: uBlock Origin uAssets contributors, GPL v3.
+https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE
+https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/<filename>.txt
+
+The filter lists are data. The uBlock Origin extension is not included.

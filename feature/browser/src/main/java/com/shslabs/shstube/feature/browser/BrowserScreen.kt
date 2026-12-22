@@ -561,7 +561,9 @@ internal fun BrowserPage(
                 onQuery = { findQuery = it; if (it.isBlank()) { webView?.clearMatches(); findResult = "" } else webView?.findAllAsync(it) },
                 onPrevious = { webView?.findNext(false) }, onNext = { webView?.findNext(true) },
                 onClose = { finding = false; webView?.clearMatches() })
-            if (ui.progress in 1..99 && ui.pageError == null) LinearProgressIndicator(progress = { ui.progress / 100f }, modifier = Modifier.fillMaxWidth())
+            if (adBlock.loading && adBlock.options.enabled && !silent && ui.url.isBlank()) {
+                Text("Loading filter lists…", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(MaterialTheme.spacing.lg))
+            } else if (ui.progress in 1..99 && ui.pageError == null) LinearProgressIndicator(progress = { ui.progress / 100f }, modifier = Modifier.fillMaxWidth())
             ui.pageError?.let { error ->
                 Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.lg)) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
@@ -770,14 +772,23 @@ internal fun BrowserPage(
                             if (isActive) vm.downloadFile(url, mime, URLUtil.guessFileName(url, disposition, mime))
                         }
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(this, silent || !isActive)
-                        val restored = restoreState(navigationState)
-                        if (restored == null) loadUrl(fallbackUrl)
-                        else restored.currentItem?.let {
-                            vm.restorePage(it.url, it.title)
-                            updateNavigation(this)
-                        }
                         webView = this
                         webViewCallback(this)
+                        val initialView = this
+                        scope.launch {
+                            // Wait only for the local snapshot, never for network refresh. A broken
+                            // install must still permit browsing and an address typed meanwhile wins.
+                            if (!silent) kotlinx.coroutines.withTimeoutOrNull(5000) {
+                                vm.adBlockState.first { !it.loading || !it.options.enabled }
+                            }
+                            if (webView !== initialView || initialView.url != null) return@launch
+                            val restored = initialView.restoreState(navigationState)
+                            if (restored == null) initialView.loadUrl(fallbackUrl)
+                            else restored.currentItem?.let {
+                                vm.restorePage(it.url, it.title)
+                                updateNavigation(initialView)
+                            }
+                        }
                     }
                 },
             )

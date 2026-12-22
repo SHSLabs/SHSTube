@@ -21,6 +21,12 @@ internal fun androidBrowserAdBlockRepository(context: Context): BrowserAdBlockRe
     return CachedBrowserAdBlockRepository(
         store = AndroidBrowserFilterStore(context),
         compileFilter = NativeFilter::compile,
+        bundled = { list ->
+            val file = list.url.substringAfterLast('/')
+            context.assets.open("browser-filters/$file.gz").use { asset ->
+                java.util.zip.GZIPInputStream(asset).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }
+        },
         fetch = { list, cached ->
             val request = Request.Builder().url(list.url).apply {
                 cached?.etag?.let { header("If-None-Match", it) }
