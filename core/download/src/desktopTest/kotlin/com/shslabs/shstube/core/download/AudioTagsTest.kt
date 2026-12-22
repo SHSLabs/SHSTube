@@ -131,6 +131,18 @@ class AudioTagsTest {
     }
 
     @Test
+    fun missingArtworkStillWritesSongAndArtistWithoutAPictureFrame() {
+        val frames = byteArrayOf(-1, -5, -112, 0, 1, 2, 3)
+        val f = tmp.newFile("song.mp3").apply { writeBytes(frames) }
+        assertTrue(AudioTags.write(f, AudioTags.fromTitle("Artist - Song", cover = null)))
+        val bytes = f.readBytes()
+        assertTrue(find(bytes, "Artist", Charsets.UTF_16) > 0)
+        assertTrue(find(bytes, "Song", Charsets.UTF_16) > 0)
+        assertEquals(-1, find(bytes, "APIC"))
+        assertArrayEquals(frames, bytes.takeLast(frames.size).toByteArray())
+    }
+
+    @Test
     fun otherContainersAreLeftAlone() {
         val f = tmp.newFile("song.webm").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         assertTrue(!AudioTags.write(f, AudioTags.Tags("x", null, null)))

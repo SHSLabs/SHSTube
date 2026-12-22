@@ -380,11 +380,13 @@ internal class DownloadEngine(
             }
             // Songs get their cover, title and artist; the cover is kept so the Library shows it offline too.
             val providerMusic = headersOf(entity).containsKey(MUSIC_INTENT_HEADER)
-            val cover = if (!providerMusic && (entity.extractAudio || entity.mimeType.startsWith("audio/") || saved.extension == "mp3")) {
-                withContext(Dispatchers.IO) { audio.tag(id, saved, entity.title, entity.thumbnail, headersOf(entity)) }
-            } else null
-            // Videos and photos carry QuickTube's description, site and tags too (songs got them with their cover above).
-            if (cover == null && !providerMusic) withContext(Dispatchers.IO) { brand(saved, entity.title) }
+            val cover = when {
+                providerMusic -> null
+                // The artist/title were written even if the artwork request failed. A second tag pass would erase them.
+                entity.extractAudio || entity.mimeType.startsWith("audio/") || saved.extension == "mp3" ->
+                    withContext(Dispatchers.IO) { audio.tag(id, saved, entity.title, entity.thumbnail, headersOf(entity)) }
+                else -> { withContext(Dispatchers.IO) { brand(saved, entity.title) }; null }
+            }
             // YouTube videos get their captions beside them ("Title(720p).en.srt"), which any player can show. Not for cuts.
             if (!entity.extractAudio && entity.mimeType.startsWith("video/") && saved.extension in setOf("mp4", "webm", "mkv") && entity.clipEndMs <= entity.clipStartMs) {
                 entity.pageUrl?.takeIf { Urls.youtubeVideoId(it) != null }?.let { page ->
