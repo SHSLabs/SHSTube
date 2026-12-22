@@ -51,6 +51,7 @@ internal class MediaRepositoryImpl(
             description = "", likeCount = -1, subscriberCount = -1, uploadDate = null,
             playbackUrl = muxed?.url, playbackMime = muxed?.mimeType, hlsUrl = null, dashUrl = null,
             audioPlaybackUrl = audio?.url, options = page.options, related = emptyList(), commentsUrl = null,
+            subtitles = page.subtitles,
         )
     }
 

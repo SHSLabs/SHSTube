@@ -9,6 +9,7 @@ data class ExtractedPage(
     val durationSec: Double?,
     val options: List<DownloadOption>,
     val headers: Map<String, String>,
+    val subtitles: List<com.shslabs.shstube.core.model.SubtitleTrack> = emptyList(),
 )
 
 /**
