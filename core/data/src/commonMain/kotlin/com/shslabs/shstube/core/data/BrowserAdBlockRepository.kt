@@ -9,6 +9,8 @@ interface BrowserAdBlockRepository {
     suspend fun refreshIfDue(force: Boolean = false)
     suspend fun configure(change: (BrowserOptions) -> BrowserOptions)
     suspend fun setAllowed(siteUrl: String, allowed: Boolean)
+    /** JSON containing CSS selectors and locally bundled scriptlets. No page content leaves the device. */
+    fun pageRules(url: String, tokens: String): String? = null
     fun shouldBlock(url: String, pageUrl: String, type: BrowserResourceType, initiatorUrl: String = pageUrl): Boolean
 }
 
@@ -25,6 +27,7 @@ data class BrowserAdBlockState(
     val native: Boolean = false,
 ) {
     fun enabledFor(url: String): Boolean = options.enabled && browserHost(url)?.let { it !in allowedHosts } == true
+    fun filterPage(url: String) = enabledFor(url) && (options.youtube || browserHost(url) != "m.youtube.com")
 }
 
 enum class BrowserResourceType {

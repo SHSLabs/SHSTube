@@ -3,6 +3,7 @@ package com.shslabs.shstube.core.data
 internal interface NetworkFilter {
     val ruleCount: Int
     val native: Boolean get() = false
+    fun pageRules(url: String, tokens: String): String? = null
     fun shouldBlock(url: String, pageHost: String, type: BrowserResourceType, thirdParty: Boolean): Boolean
 }
 

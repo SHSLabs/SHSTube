@@ -8,6 +8,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserOptionsTest {
+    @Test fun mobileSubscriptionsSelectOnlyApplicableBranches() {
+        val rules = """!#if env_mobile
+            |mobile
+            |!#if !env_chromium
+            |other
+            |!#else
+            |chromium
+            |!#endif
+            |!#else
+            |desktop
+            |!#endif
+            |!#if cap_html_filtering
+            |html
+            |!#endif
+            |common""".trimMargin()
+        assertEquals("mobile\nchromium\ncommon\n", CachedBrowserAdBlockRepository.mobileRules(rules))
+    }
+
     private class Store : BrowserFilterStore {
         override var options = BrowserOptions(custom = "||ads.example.org^")
         override var lastChecked = 0L

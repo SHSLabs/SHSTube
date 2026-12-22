@@ -96,7 +96,7 @@ SHS Tube is free and open-source software. It supports Android 7.0 (API 24) and 
 
 - Open websites in an in-app browser and sign in to sites when needed.
 - Detect media exposed by a page and offer available formats, including audio-only options where available.
-- Apply uBlock-style network filtering to advertising and tracking requests in browser pages. Main documents and identified media/download requests are preserved; filtering is browser-scoped and does not alter downloads or player traffic.
+- Filter browser requests with Brave's adblock-rust on ARM or a smaller Kotlin matcher elsewhere. The native engine also supplies site and generic CSS selectors and a limited set of bundled scriptlets (`json-prune` literal paths and `remove-class`). WebView cannot run the full uBlock Origin extension. Some ads and unsupported rules remain. Main documents and identified media/download requests are preserved; filtering is browser-scoped and does not alter downloads or player traffic.
 - Under **Settings → Browser and ad blocking**, refresh EasyList, EasyPrivacy and uBlock filters, add custom rules, manage site exceptions and control mobile YouTube filtering.
 - Continue supported media from regular tabs in the background with Android media controls. Private tabs are excluded.
 - Manage sites and browser history, and revisit saved pages.

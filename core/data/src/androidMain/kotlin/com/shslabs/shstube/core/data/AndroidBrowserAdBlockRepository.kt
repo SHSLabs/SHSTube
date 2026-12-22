@@ -78,7 +78,7 @@ private class AndroidBrowserFilterStore(context: Context) : BrowserFilterStore {
     }
 
     override fun write(id: String, copy: BrowserFilterCopy) {
-        check(directory.isDirectory || directory.mkdirs())
+        check(directory.mkdirs() || directory.isDirectory)
         val file = AtomicFile(File(directory, "$id.json"))
         val output = file.startWrite()
         try {

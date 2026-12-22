@@ -23,7 +23,7 @@ internal fun BrowserPreferences() {
     }
     LaunchedEffect(repo) { change { repo.refreshIfDue() } }
     SettingsGroup {
-        SwitchRow("Block ads and trackers", "Apply network rules in the browser. Reload open pages after changing filters.", state.options.enabled, QtIcons.Shield) { enabled ->
+        SwitchRow("Block ads and trackers", "Use EasyList, EasyPrivacy and uBlock filters. Reload open pages after changes.", state.options.enabled, QtIcons.Shield) { enabled ->
             change {
                 repo.configure { it.copy(enabled = enabled) }
                 if (enabled) repo.refreshIfDue()

@@ -79,7 +79,13 @@ class BrowserViewModel(
     val adBlockState = adBlock.state
     private val requestFilter = BrowserRequestFilter(adBlock)
 
-    fun refreshAdBlock() = viewModelScope.launch { adBlock.refreshIfDue() }
+    fun refreshAdBlock() = viewModelScope.launch {
+        try { adBlock.refreshIfDue() }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failed: Exception) { android.util.Log.w("Browser", "Filter refresh failed: ${failed.javaClass.simpleName}") }
+    }
+
+    fun pageRules(url: String, tokens: String) = adBlock.pageRules(url, tokens)
 
     suspend fun setSiteAllowed(siteUrl: String, allowed: Boolean) {
         if (!privateSession) adBlock.setAllowed(siteUrl, allowed)
@@ -321,12 +327,12 @@ class BrowserViewModel(
     }
 
     /** Automatic lifecycle handoff runs synchronously, before the tab's ViewModel or WebView can be destroyed. */
-    fun continueInBackground(): Boolean {
-        if (!recordHistory || !adBlockState.value.options.background) return false
+    fun continueInBackground(videoRequired: Boolean): String? {
+        if (!recordHistory || !adBlockState.value.options.background) return null
         val page = _ui.value
-        val video = page.mainVideo?.takeIf { it.playing && !it.muted } ?: return false
+        val video = page.mainVideo?.takeIf { it.playing && !it.muted } ?: return null
         // A native player started after this page must not be replaced by a stale page report.
-        if (player.state.value.playWhenReady) return false
+        if (player.state.value.let { it.starting || it.playWhenReady && it.error == null && !it.ended }) return null
         val direct = video.sources.firstOrNull { source ->
             val uri = android.net.Uri.parse(source)
             (uri.scheme == "http" || uri.scheme == "https") && !StreamResolver.isSegment(source)
@@ -336,8 +342,11 @@ class BrowserViewModel(
             com.shslabs.shstube.core.extractor.DailymotionReader.videoId(page.url) != null ||
             com.shslabs.shstube.core.extractor.BilibiliReader.videoId(page.url) != null
         // Blob/MSE and DRM-only elements have no transferable source; do not play a guessed feed item or ad.
-        if (direct == null && !nativePage) return false
-        val item = if (direct != null && !nativePage) com.shslabs.shstube.core.media.PlayItem(
+        if (direct == null && !nativePage) return null
+        val item = if (!videoRequired && Urls.youtubeVideoId(page.url) != null) {
+            com.shslabs.shstube.core.media.OnlineAudio.item(page.url, page.title, "YouTube", page.pageImage)
+                .copy(startPositionMs = (video.currentTime * 1000).toLong().coerceAtLeast(0))
+        } else if (direct != null && !nativePage) com.shslabs.shstube.core.media.PlayItem(
             id = "browser:${page.url}", uri = direct, title = page.title.ifBlank { Urls.host(page.url) ?: page.url },
             artist = Urls.host(page.url).orEmpty(), artwork = video.poster?.takeIf { it.startsWith("http") } ?: page.pageImage,
             isVideo = !video.isAudio, historyKey = page.url,
@@ -348,7 +357,7 @@ class BrowserViewModel(
         // Mark the snapshot before dispatch so ON_PAUSE, tab disposal and ON_STOP cannot hand it off twice.
         _ui.update { it.copy(mainVideo = video.copy(playing = false)) }
         player.play(listOf(item))
-        return true
+        return item.occurrenceId
     }
 
     /** Set when the browser was opened from a pasted/shared link: show the download sheet as soon as possible, once. */

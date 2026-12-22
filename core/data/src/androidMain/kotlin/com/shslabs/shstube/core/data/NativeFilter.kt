@@ -11,6 +11,7 @@ internal object NativeFilter {
 
     private external fun install(rules: String): Int
     private external fun check(url: String, source: String, kind: String): Int
+    private external fun cosmetics(url: String, tokens: String): String?
 
     fun compile(texts: List<String>): NetworkFilter {
         val count = if (available) try { install(texts.joinToString("\n")) } catch (_: LinkageError) { -1 } else -1
@@ -18,6 +19,7 @@ internal object NativeFilter {
         return object : NetworkFilter {
             override val ruleCount = count
             override val native = true
+            override fun pageRules(url: String, tokens: String) = cosmetics(url, tokens)
             override fun shouldBlock(url: String, pageHost: String, type: BrowserResourceType, thirdParty: Boolean): Boolean =
                 check(url, "https://$pageHost/", type.name.lowercase()) == 1
         }

@@ -7,8 +7,9 @@ internal const val MOBILE_VIDEO_FILTER = """
     !window.QtPlayback || !QtPlayback.filterMobileVideo()) return;
  window.__qtMobileFilter=true;
  function strip(response){
-   if(response && typeof response==='object'){
-     delete response.adPlacements; delete response.playerAds; delete response.adSlots;
+   for(const item of [response, response && response.playerResponse]){
+      if(!item || typeof item!=='object')continue;
+      delete item.adPlacements; delete item.playerAds; delete item.adSlots;
    }
    return response;
  }
@@ -17,6 +18,14 @@ internal const val MOBILE_VIDEO_FILTER = """
    Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,
      get:function(){return initial;},set:function(value){initial=strip(value);}});
  } catch(e){}
+ // A player response may also arrive as serialized text in a page bootstrap or XHR.
+ var parse=JSON.parse;
+ JSON.parse=function(text){
+   var value=parse.apply(this,arguments);
+   if(typeof text==='string' && /"(adSlots|adPlacements|playerAds)"/.test(text) && value &&
+      (value.playabilityStatus || value.streamingData || value.playerResponse)) strip(value);
+   return value;
+ };
  var json=Response.prototype.json;
  Response.prototype.json=function(){
    var result=json.apply(this,arguments);
@@ -24,7 +33,7 @@ internal const val MOBILE_VIDEO_FILTER = """
  };
  function install(){
    var style=document.createElement('style');
-   style.textContent='ytm-promoted-sparkles-web-renderer,ytm-promoted-video-renderer,ytm-ad-slot-renderer,ytm-companion-slot-renderer,ytm-display-ad-renderer,ytm-banner-promo-renderer,.ytp-ad-overlay-container,ytm-enforcement-message-view-model{display:none!important}';
+    style.textContent='ytm-promoted-sparkles-web-renderer,ytm-promoted-video-renderer,ytm-ad-slot-renderer,ytm-companion-slot-renderer,ytm-display-ad-renderer,ytm-banner-promo-renderer,.ytp-ad-overlay-container{display:none!important}';
    document.documentElement.appendChild(style);
    var scheduled=false;
    function skip(){

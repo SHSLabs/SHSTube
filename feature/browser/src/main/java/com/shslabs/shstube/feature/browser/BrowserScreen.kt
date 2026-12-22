@@ -75,6 +75,7 @@ import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -339,16 +340,57 @@ internal fun BrowserPage(
     val isActive by rememberUpdatedState(active)
     val saveNavigation by rememberUpdatedState(onSaveNavigation)
     val tabStillOpen by rememberUpdatedState(isTabOpen)
-    fun handoffPlayback(): Boolean {
-        if (!tabStillOpen() || silent || !vm.continueInBackground()) return false
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) webView?.let { WebViewCompat.setAudioMuted(it, true) }
-        webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
+    fun handoffPlayback(videoRequired: Boolean = false): Boolean {
+        if (!tabStillOpen() || silent || privateProfileName != null) return false
+        val version = documentVersion
+        val id = vm.continueInBackground(videoRequired) ?: return false
+        // The page can keep playing during a slow or unsuccessful native lookup. Never mute a new
+        // document or another tab as a result of a delayed MediaController connection.
+        scope.launch {
+            val result = koinPlayer.state.first { state ->
+                !state.starting && (state.current?.occurrenceId != id || state.error != null || state.isPlaying || !state.playWhenReady)
+            }
+            if (documentVersion == version && result.isPlaying && result.current?.occurrenceId == id) {
+                webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
+            }
+        }
         return true
     }
-    DisposableEffect(customView, vm) {
-        val handoff: (() -> Boolean)? = if (customView != null && !silent) ({ handoffPlayback() }) else null
+    DisposableEffect(customView, vm, active) {
+        val handoff: (() -> Boolean)? = if (customView != null && !silent && active) ({ handoffPlayback(videoRequired = true) }) else null
         if (handoff != null) PipState.browserHandoff = handoff
-        onDispose { if (PipState.browserHandoff === handoff) PipState.browserHandoff = null }
+        val activity = context.findActivity() as? androidx.activity.ComponentActivity
+        val leaving = Runnable {
+            if (active && !silent && (customView == null || !koinPlayer.prefs.autoPip)) handoffPlayback()
+        }
+        activity?.addOnUserLeaveHintListener(leaving)
+        onDispose {
+            activity?.removeOnUserLeaveHintListener(leaving)
+            if (PipState.browserHandoff === handoff) PipState.browserHandoff = null
+        }
+    }
+
+    fun applyFilters(view: WebView, url: String, scan: Boolean) {
+        if (silent || !vm.adBlockState.value.native || !vm.adBlockState.value.filterPage(url) || isGoogleAccountUrl(url)) return
+        val version = documentVersion
+        fun install(tokens: String) {
+            scope.launch {
+                val script = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    vm.pageRules(url, tokens)?.let { cosmeticScript(url, it) }
+                } ?: return@launch
+                if (version == documentVersion && view === webView && view.url == url && vm.adBlockState.value.filterPage(url)) {
+                    view.evaluateJavascript(script, null)
+                }
+            }
+        }
+        if (!scan) install("") else view.evaluateJavascript(PAGE_TOKENS) { result ->
+            if (version == documentVersion && result != null && result.length <= 131072) {
+                install(runCatching { org.json.JSONArray("[$result]").optString(0) }.getOrDefault(""))
+            }
+        }
+    }
+    LaunchedEffect(adBlock.native, adBlock.ruleCount, adBlock.lastUpdated, adBlock.updating, active) {
+        if (active && !adBlock.updating) webView?.let { view -> view.url?.let { applyFilters(view, it, true) } }
     }
 
     LaunchedEffect(active, webView) {
@@ -538,7 +580,8 @@ internal fun BrowserPage(
                     object : WebView(ctx) {
                         override fun onWindowVisibilityChanged(visibility: Int) {
                             // WebView otherwise suspends media when Android hides its window.
-                            super.onWindowVisibilityChanged(if (isActive && !silent) View.VISIBLE else visibility)
+                            val keepPlaying = isActive && !silent && privateProfileName == null && vm.adBlockState.value.options.background
+                            super.onWindowVisibilityChanged(if (keepPlaying) View.VISIBLE else visibility)
                         }
                     }.apply {
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -559,7 +602,7 @@ internal fun BrowserPage(
                         // QuickTube never sees passwords.
                         if (!silent) addJavascriptInterface(object {
                             @JavascriptInterface
-                            fun enabled(): Boolean = isActive && vm.adBlockState.value.options.background
+                            fun enabled(): Boolean = isActive && privateProfileName == null && vm.adBlockState.value.options.background
 
                             @JavascriptInterface
                             fun filterMobileVideo(): Boolean {
@@ -578,13 +621,14 @@ internal fun BrowserPage(
                         addJavascriptInterface(object {
                             @JavascriptInterface
                             fun report(json: String) {
+                                if (json.length > 262144) return
                                 val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
                                 val arr = o.optJSONArray("v") ?: org.json.JSONArray()
-                                val videos = (0 until arr.length()).map { i ->
-                                    val v = arr.getJSONObject(i)
+                                val videos = (0 until minOf(arr.length(), 64)).mapNotNull { i ->
+                                    val v = arr.optJSONObject(i) ?: return@mapNotNull null
                                     val srcs = v.optJSONArray("s")
                                     PageVideo(
-                                        sources = (0 until (srcs?.length() ?: 0)).map { srcs!!.getString(it) }.distinct(),
+                                        sources = (0 until minOf(srcs?.length() ?: 0, 32)).map { srcs!!.optString(it) }.filter { it.isNotEmpty() }.distinct(),
                                         userStarted = v.optBoolean("u"),
                                         playing = v.optBoolean("p"), currentTime = v.optDouble("t", 0.0), duration = v.optDouble("d", -1.0),
                                         muted = v.optBoolean("m"), loop = v.optBoolean("l"), width = v.optDouble("w", 0.0),
@@ -642,12 +686,14 @@ internal fun BrowserPage(
                                 readingRequest++
                                 readingText = null
                                 vm.onPageStarted(url)
+                                applyFilters(view, url, false)
                                 updateNavigation(view)
                             }
 
                             override fun onPageFinished(view: WebView, url: String) {
                                 if (view.url != url) return
                                 vm.onPageFinished(url, view.title)
+                                applyFilters(view, url, true)
                                 updateNavigation(view)
                                 // The WebView writes cookies to disk only every ~30 s: a sign-in followed by closing the app
                                 // (swiped away, killed in the background) would be lost. Save them as soon as a page is in.
@@ -658,13 +704,19 @@ internal fun BrowserPage(
                                 view.evaluateJavascript(SNIFF_JS, null)
                                 grabHtml(view, vm)
                                 // Players often inject their config a moment after load.
-                                view.postDelayed({ if (view.url == url) grabHtml(view, vm) }, 2500)
+                                view.postDelayed({ if (view === webView && view.url == url) {
+                                    grabHtml(view, vm)
+                                    applyFilters(view, url, true)
+                                } }, 2500)
                             }
 
                             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                                 vm.onUrlChanged(url, view.title, record = view.progress == 100)
                                 updateNavigation(view)
-                                view.postDelayed({ if (view.url == url) grabHtml(view, vm) }, 1500)
+                                view.postDelayed({ if (view === webView && view.url == url) {
+                                    grabHtml(view, vm)
+                                    applyFilters(view, url, true)
+                                } }, 1500)
                                 // Keep YouTube watch, subscriptions, and playlists in the signed-in web session.
                                 // Native extraction remains available through explicit Download actions.
                             }
@@ -843,7 +895,7 @@ internal fun BrowserPage(
         }
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-        if (vm.adBlockState.value.options.background) handoffPlayback()
+        if (active && privateProfileName == null && vm.adBlockState.value.options.background) handoffPlayback()
         else {
             webView?.evaluateJavascript("window.__qtPauseMedia && window.__qtPauseMedia();", null)
             webView?.onPause()

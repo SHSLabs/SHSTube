@@ -2,6 +2,11 @@ package com.shslabs.shstube.core.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -58,7 +63,7 @@ internal class CachedBrowserAdBlockRepository(
             if (!loaded) {
                 LISTS.forEach { list ->
                     try {
-                        store.read(list.id)?.takeIf { valid(it.text) }?.let { copies[list.id] = it }
+                        store.read(list.id)?.takeIf { valid(list, it.text) }?.let { copies[list.id] = it }
                     } catch (_: Exception) {
                         // A missing or damaged cache must not prevent checking the other list.
                     }
@@ -68,31 +73,20 @@ internal class CachedBrowserAdBlockRepository(
             }
             val time = now()
             if (!force && !state.value.options.enabled) return@withLock
-            // Persist attempts, not only successes: offline launches must not retry more than daily.
+            // An interrupted first install must not leave a browser without lists for a day.
             val checked = store.lastChecked
-            if (!force && checked > 0 && (time < checked || time - checked < UPDATE_INTERVAL)) return@withLock
+            val interval = if (copies.size < LISTS.size) 15L * 60 * 1000 else UPDATE_INTERVAL
+            if (!force && checked > 0 && time - checked in 0 until interval) return@withLock
             store.lastChecked = time
             _state.update { it.copy(updating = true, updateFailed = false) }
             var failed = false
             try {
-                LISTS.forEach { list ->
-                    try {
-                        val old = copies[list.id]
-                        val response = fetch(list, old)
-                        if (response.notModified) {
-                            check(old != null) { "No cached filter list for a not-modified response" }
-                        } else {
-                            val copy = checkNotNull(response.copy)
-                            check(valid(copy.text)) { "Invalid filter list" }
-                            store.write(list.id, copy)
-                            copies[list.id] = copy
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // Keep this list's last good copy; another list may still update successfully.
-                        failed = true
-                    }
+                val limit = Semaphore(4)
+                val results = coroutineScope {
+                    LISTS.map { list -> async { limit.withPermit { update(list, copies[list.id]) } } }.awaitAll()
+                }
+                LISTS.zip(results).forEach { (list, copy) ->
+                    if (copy == null) failed = true else copies[list.id] = copy
                 }
                 if (!failed) store.lastUpdated = time
             } finally {
@@ -100,6 +94,23 @@ internal class CachedBrowserAdBlockRepository(
                 _state.update { it.copy(updating = false, updateFailed = failed, lastUpdated = store.lastUpdated.takeIf { value -> value > 0 }) }
             }
         }
+    }
+
+    private suspend fun update(list: BrowserFilterList, old: BrowserFilterCopy?): BrowserFilterCopy? {
+        val urls = if (list.id.startsWith("easy")) listOf(list.url, "https://easylist.to/easylist/${list.id}.txt") else listOf(list.url)
+        for (url in urls) {
+            try {
+                val response = fetch(list.copy(url = url), old.takeIf { url == list.url })
+                if (response.notModified) return checkNotNull(old)
+                val copy = checkNotNull(response.copy)
+                check(valid(list, copy.text))
+                val saved = if (url == list.url) copy else BrowserFilterCopy(copy.text)
+                store.write(list.id, saved)
+                return saved
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Keep the last good copy when all sources fail. */ }
+        }
+        return null
     }
 
     override suspend fun setAllowed(siteUrl: String, allowed: Boolean) = withContext(Dispatchers.IO) {
@@ -112,31 +123,65 @@ internal class CachedBrowserAdBlockRepository(
     }
 
     override fun shouldBlock(url: String, pageUrl: String, type: BrowserResourceType, initiatorUrl: String): Boolean {
-        if (type == BrowserResourceType.DOCUMENT || type == BrowserResourceType.MEDIA || !state.value.enabledFor(pageUrl)) return false
+        if (type == BrowserResourceType.DOCUMENT || type == BrowserResourceType.MEDIA || !state.value.filterPage(pageUrl)) return false
         val host = browserHost(url) ?: return false
         val pageHost = browserHost(initiatorUrl) ?: browserHost(pageUrl) ?: return false
         return engine.shouldBlock(url, pageHost, type, siteDomain(host) != siteDomain(pageHost))
     }
 
+    override fun pageRules(url: String, tokens: String): String? {
+        if (url.length > 8192 || !state.value.filterPage(url)) return null
+        return engine.pageRules(url, tokens.take(65536))
+    }
+
     private fun publish() {
-        val next = compileFilter(copies.values.map { it.text } + state.value.options.custom)
+        val next = compileFilter(copies.map { (id, copy) ->
+            if (id.startsWith("ublock")) mobileRules(copy.text) else copy.text
+        } + state.value.options.custom)
         engine = next
         _state.update { it.copy(ruleCount = next.ruleCount, loading = false, native = next.native) }
     }
 
-    private fun valid(text: String): Boolean = text.length in 1024..MAX_LIST_BYTES &&
-        (text.startsWith("[Adblock Plus") || text.startsWith("! Title: uBlock filters")) &&
-        BrowserFilterEngine.hasNetworkRules(text, 100)
+    private fun valid(list: BrowserFilterList, text: String): Boolean {
+        if (text.length !in 1024..MAX_LIST_BYTES) return false
+        if (list.id.startsWith("easy")) return text.length >= 500_000 && text.startsWith("[Adblock Plus") &&
+            text.take(1024).contains("! Title: ${list.id}", ignoreCase = true) && BrowserFilterEngine.hasNetworkRules(text, 100)
+        val heading = if (list.id == "ublock-filters-general") text.startsWith("! SECTION:") else
+            text.startsWith("! Title: uBlock filters") || text.startsWith("! Title: uBlock₀ filters")
+        return heading && text.lineSequence().filter { it.isNotBlank() && !it.startsWith('!') }.take(20).count() == 20
+    }
 
     companion object {
         const val UPDATE_INTERVAL = 24L * 60 * 60 * 1000
         const val MAX_LIST_BYTES = 16 * 1024 * 1024
-        // The same public subscriptions supported by uBlock Origin; no extension or Maglev source is bundled.
-        val LISTS = listOf(
-            BrowserFilterList("easylist", "https://easylist.to/easylist/easylist.txt"),
-            BrowserFilterList("easyprivacy", "https://easylist.to/easylist/easyprivacy.txt"),
-            BrowserFilterList("ublock", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt"),
-            BrowserFilterList("ublock-privacy", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt"),
-        )
+        // Resolve the known uAssets !#include files from the same fixed origin, never arbitrary URLs in a list.
+        val LISTS = listOf("easylist", "easyprivacy").map { id ->
+            BrowserFilterList(id, "https://easylist-downloads.adblockplus.org/$id.txt")
+        } + (listOf("filters", "privacy", "badware", "quick-fixes", "unbreak", "resource-abuse",
+            "filters-general", "filters-mobile", "ubo-link-shorteners") + (2020..2026).map { "filters-$it" }).map { name ->
+            BrowserFilterList(if (name == "filters") "ublock" else "ublock-$name",
+                "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/$name.txt")
+        }
+
+        /** uAssets targets multiple engines. Ignore unsupported branches instead of applying both sides. */
+        internal fun mobileRules(text: String): String = buildString {
+            val stack = mutableListOf<Boolean?>()
+            text.lineSequence().forEach { line ->
+                when {
+                    line.startsWith("!#if ") -> {
+                        val condition = line.removePrefix("!#if ").trim()
+                        val value = when (condition.removePrefix("!")) {
+                            "env_chromium", "env_mobile" -> true
+                            "env_firefox", "env_safari", "env_mv3", "ext_ubol", "ext_devbuild", "cap_html_filtering", "cap_ipaddress" -> false
+                            else -> null
+                        }
+                        stack.add(value?.let { it != condition.startsWith('!') })
+                    }
+                    line == "!#else" && stack.isNotEmpty() -> stack[stack.lastIndex] = stack.last()?.not()
+                    line == "!#endif" && stack.isNotEmpty() -> stack.removeAt(stack.lastIndex)
+                    !line.startsWith('!') && stack.all { it == true } -> appendLine(line)
+                }
+            }
+        }
     }
 }

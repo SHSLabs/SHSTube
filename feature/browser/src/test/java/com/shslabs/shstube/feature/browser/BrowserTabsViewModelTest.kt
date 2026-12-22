@@ -94,6 +94,7 @@ class BrowserTabsViewModelTest {
         val group = model.createGroup("Research", setOf(first, second))
         model.close(second)
         val before = model.state.value
+        assertTrue(saved.get<String>("groups")!!.contains("\"updatedAt\":${before.groups.single().updatedAt}"))
 
         val restored = BrowserTabsViewModel(saved)
         restored.initialize("https://example.com/first")

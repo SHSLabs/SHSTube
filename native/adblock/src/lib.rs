@@ -1,8 +1,10 @@
-use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
+use adblock::lists::{FilterSet, ParseOptions};
+use adblock::resources::{MimeType, Resource, ResourceType};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use adblock::request::Request;
 use adblock::Engine;
 use jni::objects::{JObject, JString};
-use jni::sys::jint;
+use jni::sys::{jint, jstring};
 use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
@@ -13,10 +15,48 @@ static FILTER: Mutex<Option<Engine>> = Mutex::new(None);
 
 fn build(text: String) -> Engine {
     let mut filters = FilterSet::new(false);
-    let mut opts = ParseOptions::default();
-    opts.rule_types = RuleTypes::NetworkOnly;
-    filters.add_filter_list(text, opts);
-    Engine::new_with_filter_set(filters)
+    filters.add_filter_list(text, ParseOptions::default());
+    let mut engine = Engine::new_with_filter_set(filters);
+    // Brave's resource API resolves only local, reviewed implementations. Filter lists
+    // supply arguments, never executable resource bodies. Use function-style arguments.
+    engine.use_resources([
+        script("json-prune.js", "", include_str!("json-prune.js")),
+        script("remove-class.js", "rc.js", include_str!("remove-class.js")),
+    ]);
+    engine
+}
+
+fn script(name: &str, alias: &str, source: &str) -> Resource {
+    Resource {
+        name: name.into(),
+        aliases: if alias.is_empty() { vec![] } else { vec![alias.into()] },
+        kind: ResourceType::Mime(MimeType::ApplicationJavascript),
+        content: STANDARD.encode(source),
+        dependencies: vec![],
+        permission: Default::default(),
+    }
+}
+
+fn cosmetic_json(engine: &Engine, url: &str, tokens: &str) -> String {
+    let mut resources = engine.url_cosmetic_resources(url);
+    if !resources.generichide && !tokens.is_empty() {
+        let (classes, ids): (Vec<_>, Vec<_>) = tokens.lines().take(4096).partition(|s| !s.starts_with('#'));
+        let generic = engine.hidden_class_id_selectors(classes, ids.iter().map(|id| &id[1..]), &resources.exceptions);
+        resources.hide_selectors.extend(generic);
+    }
+    serde_json::json!({"selectors": resources.hide_selectors, "script": resources.injected_script}).to_string()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_shslabs_shstube_core_data_NativeFilter_cosmetics(
+    mut env: JNIEnv, _: JObject, url: JString, tokens: JString,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let url: String = env.get_string(&url).ok()?.into();
+        let tokens: String = env.get_string(&tokens).ok()?.into();
+        let result = cosmetic_json(FILTER.lock().ok()?.as_ref()?, &url, &tokens);
+        Some(env.new_string(result).ok()?.into_raw())
+    })).ok().flatten().unwrap_or(std::ptr::null_mut())
 }
 
 fn boundary(f: impl FnOnce() -> Option<jint>) -> jint {
@@ -54,6 +94,16 @@ pub extern "system" fn Java_com_shslabs_shstube_core_data_NativeFilter_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applies_site_and_generic_selectors_exceptions_and_reviewed_scriptlets() {
+        let engine = build("example.org##.banner\n##.global-ad\n##.excepted\nexample.org#@#.excepted\nexample.org##+js(json-prune, adSlots)\nexample.org##+js(unavailable, bad)".into());
+        let rules = cosmetic_json(&engine, "https://example.org/", "global-ad\nexcepted");
+        assert!(rules.contains(".banner") && rules.contains(".global-ad"));
+        assert!(!rules.contains(".excepted") && !rules.contains("unavailable"));
+        assert!(rules.contains("adSlots") && rules.contains("function shsPrune"));
+        assert!(!cosmetic_json(&engine, "https://example.net/", "").contains("adSlots"));
+    }
 
     #[test]
     fn matches_script_and_respects_exceptions() {

@@ -16,9 +16,12 @@ data class BrowserTab(
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class BrowserTabGroup(
     val id: String,
     val title: String,
+    // Comparing with the dynamic default can omit a freshly updated timestamp on save.
+    @kotlinx.serialization.EncodeDefault
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
