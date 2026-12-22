@@ -43,7 +43,7 @@ Search, browse, download, organize and play media from supported websites in one
 
 SHS Tube is SHSLabs' all-in-one video and music downloader for Android. It brings discovery, an ad-filtering browser, downloads, torrents, a media library and playback together instead of sending every task to a separate app. SHS Tube is rebuilt from the QuickTube project, retaining and extending its downloader and player foundations under the SHS Tube name.
 
-The app has **exactly four primary tabs: Home, Downloads, Settings and Me**. The Home tab brings together search, browsing and media discovery; Downloads is the home for active and saved media; Settings contains app preferences; Me contains app information and links. Other screens, such as the browser, player, gallery, torrent manager and tools, are opened from these tabs rather than adding more primary tabs.
+The four primary tabs are **Home, Downloads, Me and Settings**. Open the browser, player, gallery, torrent manager and tools from these tabs. For account-free music discovery and your local music library, open **Home → Music**.
 
 SHS Tube is free and open-source software. It supports Android 7.0 (API 24) and newer.
 
@@ -85,11 +85,20 @@ SHS Tube is free and open-source software. It supports Android 7.0 (API 24) and 
 - Find music and video recommendations, then play an item or queue a collection.
 - Access guides for supported services and the torrent manager from Home.
 
+### Music
+
+- In **Discover**, search YouTube Music, browse charts, moods and new releases, or open an artist, album or playlist. No account is required.
+- Tap a song to play its collection from that point. Use **Radio** for related tracks and open lyrics in the player when available.
+- Keep favorites, playlists, listening history and the playback queue on this device. The player checks for a saved audio file before requesting a stream.
+- Use **Download** to choose available audio formats. Supported M4A and MP3 files can include the song title, artist and cover. In **Settings → Music**, choose a lower streaming bitrate, hide lyrics or clear cached catalog data.
+
 ### Built-in browser and ad filtering
 
 - Open websites in an in-app browser and sign in to sites when needed.
 - Detect media exposed by a page and offer available formats, including audio-only options where available.
 - Apply uBlock-style network filtering to advertising and tracking requests in browser pages. Main documents and identified media/download requests are preserved; filtering is browser-scoped and does not alter downloads or player traffic.
+- Under **Settings → Browser and ad blocking**, refresh EasyList, EasyPrivacy and uBlock filters, add custom rules, manage site exceptions and control mobile YouTube filtering.
+- Continue supported media from regular tabs in the background with Android media controls. Private tabs are excluded.
 - Manage sites and browser history, and revisit saved pages.
 - Handle supported direct media and streaming page formats through page inspection and media extraction.
 
@@ -100,7 +109,8 @@ SHS Tube is free and open-source software. It supports Android 7.0 (API 24) and 
 - Download playlists and channels in batches, or select specific items.
 - Share links from other apps, paste URLs, or use the browser's detected-media download action.
 - Queue downloads for background work, monitor progress and retry interrupted items.
-- Use parallel range requests where supported; resumable partial downloads can continue after a pause or interruption.
+- Set a ceiling of 1–32 parts per download. The app can reduce parallelism for small files, congestion and limited memory. Resumable partial downloads can continue after a pause or interruption.
+- Choose manual or automatic captions in multiple languages for supported YouTube videos. The app saves SRT files beside the video and can also embed selectable text in compatible MP4 files. Open **Captions** in the local video player to select a saved track.
 - Merge compatible separate audio and video streams locally without re-encoding.
 - Receive progress and completion notifications, with download controls available from the notification shade when supported by Android.
 
@@ -134,10 +144,10 @@ The bottom navigation has exactly four primary destinations:
 
 1. **Home** — search, browse, discover media and open torrents.
 2. **Downloads** — active downloads and your saved media.
-3. **Settings** — download, player, notification, region and appearance preferences.
-4. **Me** — app information, project links and related actions.
+3. **Me** — on-device library totals, shortcuts to saved media and history, app information and project links.
+4. **Settings** — downloads, subtitles, playback, notifications, music, browser filtering, storage, backups and privacy.
 
-The Settings tab includes download location and queue preferences, mobile-data controls, notification options, player behavior, content region, appearance settings and privacy choices. The app supports dark and light themes and system theme selection.
+The app supports dark, AMOLED, light and system theme selection. To view or delete the latest local exception log, open **Settings → Data, backup and diagnostics → Crash log**.
 
 ## Downloads and storage
 
@@ -179,7 +189,7 @@ Releases are signed. For updates to install over an existing copy, that copy mus
 
 ### Requirements
 
-- JDK 21 or newer (the project uses a Java 21 toolchain).
+- JDK 25 for the Gradle daemon (pinned in `gradle/gradle-daemon-jvm.properties`) and JDK 21 for the build toolchain.
 - Android SDK with Android API 37 platform/build tools installed and licenses accepted.
 - Gradle 9.8.0 available as a direct Gradle binary on your `PATH`.
 - Android Studio is optional but useful for SDK management and device deployment.
@@ -199,7 +209,9 @@ gradle :app:testAndroidHostTest --console=plain
 
 For a local signed release build, provide the four release signing properties expected by `app/build.gradle.kts` through environment variables or `local.properties`: `RELEASE_KEYSTORE_PATH`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`. Never commit a keystore, signing properties or credentials. Builds without release signing credentials can still produce debug APKs.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module layout and development notes. Contributor workflow and project rules are in [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+The ARM browser filter libraries are checked in. To rebuild them on Linux, install Rust with the `aarch64-linux-android` and `armv7-linux-androideabi` targets, set `ANDROID_NDK_HOME` to your Android NDK directory and run `bash scripts/build-adblock.sh`. This also regenerates the license notices. Other ABIs use the Kotlin matcher.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module layout and [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor workflow.
 
 ## Technology
 
@@ -225,6 +237,8 @@ Android permissions vary by version and feature. Storage access is used to save 
 - Extraction is dependent on each website's current implementation and regional or account restrictions.
 - Available formats and quality are determined by the source. Some streams cannot be downloaded or merged by the device.
 - Audio is saved in available supported formats; the app does not promise MP3 conversion for every source.
+- Subtitle embedding requires an unfragmented MP4 of at most 2 GiB and space for a temporary copy. Saved SRT files remain available if embedding fails. Video clips omit subtitles.
+- Browser filters depend on current lists and page behavior. Background playback requires a transferable stream or a supported media page.
 - Respect copyright, privacy, platform terms and local law. The user is responsible for having permission to download and use the media they save.
 
 ## Contributing
@@ -237,6 +251,8 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and th
 - **Maglev** — a product and feature reference during SHS Tube's development.
 - **unslop design rules** by Damir Sokolovsky — the source of design guidance adapted for this project's design system; see [DESIGN_RULES.md](DESIGN_RULES.md).
 - **NewPipe Extractor** — extraction support for supported websites.
+- [InnerTubeX](https://github.com/MetrolistGroup/innertubex) and **Ktor** — anonymous YouTube Music catalog and lyrics requests.
+- [adblock-rust](https://github.com/brave/adblock-rust), **EasyList**, **EasyPrivacy** and **uBlock Origin** — browser network filtering. See the [native dependency notices](app/src/main/assets/adblock-licenses.txt).
 - **yt-dlp** and **youtubedl-android** — additional site extraction support.
 - **AndroidX, Jetpack Compose, Media3, Room, Navigation, DataStore, Koin, Coil, OkHttp** and **libtorrent4j** — libraries and platform components used by the app.
 - **Material Symbols, Simple Icons and the bundled font families** — interface icons, brand marks and typography. Their respective licenses are included with or referenced by the project.
