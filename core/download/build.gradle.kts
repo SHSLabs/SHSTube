@@ -2,6 +2,15 @@ plugins {
     alias(libs.plugins.shstube.kmp.library)
 }
 
+// Linux libtorrent installs SIGSEGV/SIGBUS handlers. Chain them with HotSpot's handlers
+// when the opt-in native loopback test runs in this worker.
+if (providers.environmentVariable("SHSTUBE_LIVE").orNull == "1" && System.getProperty("os.name") == "Linux") {
+    tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
+        val jsig = javaLauncher.get().metadata.installationPath.file("lib/libjsig.so").asFile
+        if (jsig.isFile) environment("LD_PRELOAD", listOfNotNull(jsig.path, System.getenv("LD_PRELOAD")).joinToString(":"))
+    }
+}
+
 kotlin {
     android { withHostTest {} }
     sourceSets.commonMain.dependencies {
@@ -35,6 +44,7 @@ kotlin {
         runtimeOnly(libs.libtorrent4j.macos)
     }
     sourceSets.desktopTest.dependencies {
+        implementation(projects.core.ytdlp)
         implementation(projects.core.database)
         implementation(libs.androidx.sqlite.bundled)
     }

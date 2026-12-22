@@ -85,6 +85,30 @@ class ParallelHttpDownloaderTest {
     }
 
     @Test
+    fun refusedCdnPartRetriesOnceSeriallyAndStillReportsAnExpiredLink() = runBlocking {
+        val refusals = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val (start, end) = request.header("Range")!!.removePrefix("bytes=").split('-').map(String::toInt)
+            val refuse = start == 0 && end > 0 && (refusals.incrementAndGet() == 1 || request.url.encodedPath == "/expired")
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("range").code(if (refuse) 403 else 206)
+                .header("Content-Range", "bytes $start-$end/${bytes.size}")
+                .body(bytes.copyOfRange(start, end + 1).toResponseBody()).build()
+        }.build()
+        val transport = ParallelHttpDownloader(client, Semaphore(4), Mutex(), connectionLimit = { 4 })
+        suspend fun transfer(host: String, path: String) = tmp.newFile().also { part ->
+            transport.fetch("https://$host/$path", emptyMap(), part, 4, AtomicLong(), AtomicLong(), SpeedMeter())
+        }
+        assertArrayEquals(bytes, transfer("cdn.googlevideo.com", "retry").readBytes())
+        assertEquals(2, refusals.getAndSet(0))
+        for ((host, expected) in listOf("cdn.googlevideo.com" to 2, "othergooglevideo.com" to 1)) {
+            val failure = runCatching { transfer(host, "expired") }.exceptionOrNull()
+            assertEquals(403, (failure as HttpStatusException).code)
+            assertEquals(expected, refusals.getAndSet(0))
+        }
+    }
+
+    @Test
     fun serverRejectingRangesAfterProbeRestartsAsOneStream() = runBlocking {
         val single = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->

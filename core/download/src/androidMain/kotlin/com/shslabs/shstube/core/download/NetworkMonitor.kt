@@ -11,19 +11,25 @@ import kotlinx.coroutines.flow.StateFlow
 enum class NetworkType { NONE, WIFI, CELLULAR }
 
 class NetworkMonitor(context: Context) {
-    private val cm = context.getSystemService(ConnectivityManager::class.java)
+    private val cm = try { context.getSystemService(ConnectivityManager::class.java) }
+        catch (_: SecurityException) { null }
     private val _type = MutableStateFlow(currentType())
     val type: StateFlow<NetworkType> = _type
 
     init {
-        cm.registerNetworkCallback(
-            NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = refresh()
-                override fun onLost(network: Network) = refresh()
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refresh()
-            },
-        )
+        try {
+            cm?.registerNetworkCallback(
+                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = refresh()
+                    override fun onLost(network: Network) = refresh()
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refresh()
+                },
+            )
+        } catch (failure: RuntimeException) {
+            // The OS limits callbacks per UID. The queue's periodic retry still checks currentType().
+            android.util.Log.w("NetworkMonitor", "Network callback unavailable: ${failure.javaClass.name}")
+        }
     }
 
     private fun refresh() {
@@ -31,7 +37,9 @@ class NetworkMonitor(context: Context) {
     }
 
     fun currentType(): NetworkType {
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return NetworkType.NONE
+        val manager = cm ?: return NetworkType.NONE
+        val caps = try { manager.getNetworkCapabilities(manager.activeNetwork) }
+            catch (_: SecurityException) { null } ?: return NetworkType.NONE
         return when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.WIFI

@@ -106,7 +106,9 @@ internal class DownloadEngine(
     private val transfers = kotlinx.coroutines.sync.Semaphore(TransferBudget.transfers())
     private val mergeLock = Mutex()
     private val transport = ParallelHttpDownloader(http, transfers, mergeLock, consume = { limiter.consume(it) }, musicScheduler = musicScheduler, musicHttp = musicHttp)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, failure ->
+        android.util.Log.e(TAG, "Queue maintenance failed: ${failure.javaClass.name}")
+    })
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val scheduleLock = Mutex()
     private val torrentRouting = TorrentDownloadRouting(dao, torrents)
@@ -116,7 +118,7 @@ internal class DownloadEngine(
     override val chunks: StateFlow<Map<Long, List<DownloadChunk>>> = _chunks
     @Volatile private var started = false
 
-    override fun start() {
+    @Synchronized override fun start() {
         if (started) return
         started = true
         scope.launch { torrents.start() }
@@ -326,12 +328,13 @@ internal class DownloadEngine(
                 notifier.refresh(hasWork = jobs.isNotEmpty() || due.isNotEmpty() && !blocked)
                 // Wake up for the next scheduled one even if the app is closed by then.
                 val later = queued.filter { DownloadLater.waiting(it.startAfter, it.wifiOnly, net == NetworkType.WIFI) }
-                DownloadLaterJob.schedule(context, later.minOfOrNull { it.startAfter }?.takeIf { it > 0 }, later.any { it.wifiOnly })
-                if (later.any { it.startAfter > System.currentTimeMillis() }) {
-                    // While the app runs, a timer covers it too (jobs may run a little late).
-                    val wait = later.filter { it.startAfter > 0 }.minOf { it.startAfter } - System.currentTimeMillis()
-                    laterTimer?.cancel()
-                    laterTimer = scope.launch { kotlinx.coroutines.delay(wait.coerceAtLeast(1000)); reschedule() }
+                val now = System.currentTimeMillis()
+                val next = later.map { it.startAfter }.filter { it > now }.minOrNull()
+                DownloadLaterJob.schedule(context, next, later.isNotEmpty() && later.all { it.wifiOnly })
+                laterTimer?.cancel()
+                laterTimer = next?.let {
+                    // A past-due Wi-Fi task must not spin the timer while a later task is waiting.
+                    scope.launch { delay((it - now).coerceAtLeast(1000)); reschedule() }
                 }
             }
         }
@@ -342,9 +345,9 @@ internal class DownloadEngine(
     /** Something is downloading or being processed right now. */
     fun busy() = jobs.isNotEmpty()
 
-    private suspend fun runTask(id: Long) {
-        var entity = dao.get(id) ?: return
-        if (TorrentDownloadStore.torrentId(entity.pageUrl) != null) return
+    private suspend fun prepareTarget(id: Long): DownloadEntity? {
+        var entity = dao.get(id) ?: return null
+        if (TorrentDownloadStore.torrentId(entity.pageUrl) != null) return null
         // Tasks saved by older versions may have names over Android's 255-byte limit, or share a name with another
         // task: give them a short, unique one before (re)trying.
         File(entity.filePath).let { f ->
@@ -360,8 +363,12 @@ internal class DownloadEngine(
                 dao.update(entity)
             }
         }
+        return entity
+    }
+
+    private suspend fun runTask(id: Long) {
         try {
-            entity = musicGate.prepareTask(entity)
+            var entity = musicGate.prepareTask(prepareTarget(id) ?: return)
             val target = File(entity.filePath)
             target.parentFile?.mkdirs()
             val saved = if (entity.slideImages != null) slideshow(entity, target)

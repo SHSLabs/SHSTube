@@ -56,9 +56,11 @@ internal class LibtorrentManager(
     private val library: LibraryRepository,
     private val downloads: DownloadDao,
 ) : TorrentManager {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val mutableState = MutableStateFlow(TorrentSession())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ ->
+        mutableState.update { it.copy(error = "Couldn't save torrent state. Pause and retry.") }
+    })
     override val state: StateFlow<TorrentSession> = mutableState
     private var session: SessionManager? = null
     private var polling = false
@@ -90,6 +92,13 @@ internal class LibtorrentManager(
     }
 
     override suspend fun start() = control {
+        // DownloadEngine starts with the Application. Avoid loading JNI, opening sockets and
+        // polling Room on every launch when there is nothing to restore. Both add paths call
+        // ensureStarted themselves, under this same lock.
+        if (session == null && platform.stateDirectory.listFiles()?.none { it.isDirectory && HASH.matches(it.name) } != false) {
+            mutableState.update { it.copy(starting = false, offline = !platform.connected()) }
+            return@control
+        }
         ensureStarted()
         refresh()
     }

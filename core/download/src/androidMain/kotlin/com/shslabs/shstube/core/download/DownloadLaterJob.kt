@@ -44,12 +44,20 @@ class DownloadLaterJob : JobService() {
 
         /** Plans the wake-up for the earliest waiting download ([at] epoch ms, or null for Wi-Fi-only ones); none when nothing waits. */
         fun schedule(context: Context, at: Long?, wifi: Boolean) {
-            val js = context.getSystemService(JobScheduler::class.java) ?: return
-            if (at == null && !wifi) { js.cancel(ID); return }
-            val b = JobInfo.Builder(ID, ComponentName(context, DownloadLaterJob::class.java))
-                .setRequiredNetworkType(if (wifi) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
-            if (at != null) b.setMinimumLatency((at - System.currentTimeMillis()).coerceAtLeast(0)).setOverrideDeadline((at - System.currentTimeMillis()).coerceAtLeast(0) + 15 * 60_000L)
-            js.schedule(b.build())
+            try {
+                val js = context.getSystemService(JobScheduler::class.java) ?: return
+                if (at == null && !wifi) { js.cancel(ID); return }
+                val b = JobInfo.Builder(ID, ComponentName(context, DownloadLaterJob::class.java))
+                    .setRequiredNetworkType(if (wifi) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+                if (at != null) {
+                    val wait = (at - System.currentTimeMillis()).coerceAtLeast(0)
+                    b.setMinimumLatency(wait).setOverrideDeadline(wait + 15 * 60_000L)
+                }
+                if (js.schedule(b.build()) == JobScheduler.RESULT_FAILURE) android.util.Log.w("DownloadLater", "Wake-up rejected")
+            } catch (failure: RuntimeException) {
+                // Keep queued work and the in-process timer even if the scheduler rejects this UID.
+                android.util.Log.w("DownloadLater", "Wake-up unavailable: ${failure.javaClass.name}")
+            }
         }
     }
 }

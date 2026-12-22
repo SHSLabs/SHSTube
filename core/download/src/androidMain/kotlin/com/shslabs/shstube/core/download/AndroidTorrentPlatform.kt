@@ -21,13 +21,16 @@ internal class AndroidTorrentPlatform(private val context: Context, private val 
         // Release as soon as the session is idle, blocked or leaves Wi-Fi; never hold for paused jobs.
         val wifiActive = active && network.currentType() == NetworkType.WIFI
         if (wifiActive && multicastLock == null) {
-            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            multicastLock = wifi?.createMulticastLock("torrent-lsd")?.apply {
-                setReferenceCounted(false)
-                acquire()
-            }
+            // Losing local peer discovery must not abort the DHT/tracker and download work.
+            multicastLock = try {
+                val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                wifi?.createMulticastLock("torrent-lsd")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (_: SecurityException) { null }
         } else if (!wifiActive) {
-            multicastLock?.let { if (it.isHeld) it.release() }
+            try { multicastLock?.let { if (it.isHeld) it.release() } } catch (_: SecurityException) { /* revoked */ }
             multicastLock = null
         }
     }

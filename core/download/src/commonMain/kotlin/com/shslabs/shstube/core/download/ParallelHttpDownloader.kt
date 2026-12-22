@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -97,6 +98,15 @@ internal class ParallelHttpDownloader(
                         break
                     } catch (e: IOException) {
                         currentCoroutineContext().ensureActive()
+                        // We have already read a valid byte at this signed URL. If one parallel
+                        // YouTube range is refused, try the unfinished parts serially once. A
+                        // second refusal propagates to the engine's normal link refresh.
+                        if (width > 1 && e is HttpStatusException && e.code == 403 &&
+                            url.toHttpUrlOrNull()?.host?.endsWith(".googlevideo.com") == true) {
+                            width = 1
+                            delay(750)
+                            continue
+                        }
                         if (width == 1 || !e.transientConnection()) throw e
                         // All writers have joined. Reopen only unfinished ranges at their next byte.
                         width = maxOf(1, width / 2)

@@ -27,12 +27,14 @@ internal class DownloadNotifier(
     private val settings: SettingsRepository,
 ) {
     private val nm = NotificationManagerCompat.from(context)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, failure ->
+        android.util.Log.w("DownloadNotifier", "Notification unavailable: ${failure.javaClass.name}")
+    })
     @Volatile private var serviceRunning = false
     @Volatile private var lastRefresh = 0L
 
     init {
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 26) try {
             val m = context.getSystemService(NotificationManager::class.java)
             m.createNotificationChannel(
                 NotificationChannel(CH_PROGRESS, "Download progress", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
@@ -40,6 +42,8 @@ internal class DownloadNotifier(
             m.createNotificationChannel(
                 NotificationChannel(CH_DONE, "Download completed", NotificationManager.IMPORTANCE_DEFAULT),
             )
+        } catch (failure: RuntimeException) {
+            android.util.Log.w("DownloadNotifier", "Channel setup failed: ${failure.javaClass.name}")
         }
     }
 
@@ -139,8 +143,9 @@ internal class DownloadNotifier(
     private fun canPost() = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun openApp(target: String): PendingIntent {
-        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
+    private fun openApp(target: String): PendingIntent? {
+        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
+        intent
             .putExtra(EXTRA_OPEN, target)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(context, target.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
