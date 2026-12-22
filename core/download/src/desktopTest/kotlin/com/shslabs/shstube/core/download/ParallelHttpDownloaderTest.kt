@@ -161,6 +161,37 @@ class ParallelHttpDownloaderTest {
     }
 
     @Test
+    fun hlsRateLimitHalvesNextBatchThenRecoversWithoutDuplicatingSegments() = runBlocking {
+        val part = tmp.newFile("rate-limited.part")
+        val checkpoint = java.io.File(part.path + ".idx")
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<Pair<Int, Int>>()
+        val failures = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val segment = request.url.pathSegments.last().substringBefore('.').toIntOrNull()
+            var code = 200
+            val body = if (segment == null) {
+                (0..8).joinToString("", "#EXTM3U\n", "#EXT-X-ENDLIST\n") { "#EXTINF:1,\n$it.ts\n" }
+            } else {
+                // Each batch starts after the previous batch's final checkpoint, independent of thread timing.
+                requests.add(segment to checkpoint.readText().substringBefore(' ').toInt())
+                if (segment == 1 && failures.getAndIncrement() == 0) code = 429
+                segment.toString()
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+                .body(body.toResponseBody()).build()
+        }.build()
+        val transfers = Semaphore(4)
+        val downloader = DiskHlsDownloader(com.shslabs.shstube.core.extractor.HlsClient(client),
+            ParallelHttpDownloader(client, transfers, Mutex()), transfers)
+        downloader.fetch("https://download.example/song.m3u8", emptyMap(), part, false, TaskProgress(0, 0, -1, -1), 4)
+        assertEquals("012345678", part.readText())
+        assertEquals(listOf(0, 1, 1, 2, 3), requests.filter { it.second == 0 }.map { it.first }.sorted())
+        assertEquals(listOf(4, 5), requests.filter { it.second == 4 }.map { it.first }.sorted())
+        assertEquals(listOf(6, 7, 8), requests.filter { it.second == 6 }.map { it.first }.sorted())
+    }
+
+    @Test
     fun expiredHlsPlaylistKeepsItsStatusForLinkRefresh() = runBlocking {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(403).message("Forbidden")
