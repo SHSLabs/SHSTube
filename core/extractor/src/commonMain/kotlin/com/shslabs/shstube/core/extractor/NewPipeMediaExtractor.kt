@@ -18,6 +18,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.NewPipe
@@ -34,6 +35,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
@@ -42,6 +44,18 @@ import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 import org.schabi.newpipe.extractor.Page as NpPage
 import org.schabi.newpipe.extractor.MediaFormat as NpFormat
+
+/** Keep the client context of YouTube renditions, as in NewPipe's YoutubeHttpDataSource. */
+internal fun youtubeStreamHeaders(url: String): Map<String, String> {
+    val parsed = url.toHttpUrlOrNull() ?: return emptyMap()
+    if (!parsed.isHttps || !parsed.host.endsWith(".googlevideo.com")) return emptyMap()
+    return when {
+        YoutubeParsingHelper.isVisionOsStreamingUrl(url) -> mapOf("User-Agent" to YoutubeParsingHelper.getVisionOsUserAgent(null))
+        YoutubeParsingHelper.isWebStreamingUrl(url) -> mapOf("User-Agent" to OkHttpDownloader.USER_AGENT,
+            "Origin" to "https://www.youtube.com", "Referer" to "https://www.youtube.com")
+        else -> emptyMap()
+    }
+}
 
 /** YouTube (and other NewPipe services) implementation built on NewPipeExtractor. */
 class NewPipeMediaExtractor(
@@ -305,6 +319,7 @@ class NewPipeMediaExtractor(
         ext = if (format == NpFormat.M4A) "m4a" else "webm",
         mimeType = if (format == NpFormat.M4A) "audio/mp4" else "audio/webm",
         url = content,
+        headers = youtubeStreamHeaders(content),
         sizeBytes = size(),
         bitrate = averageBitrate,
         label = label,
@@ -337,6 +352,7 @@ class NewPipeMediaExtractor(
             ext = "mp4",
             mimeType = "video/mp4",
             url = content,
+            headers = youtubeStreamHeaders(content),
             audioUrl = audio?.content,
             sizeBytes = size(),
             audioSizeBytes = if (audio != null) audioSize else -1,

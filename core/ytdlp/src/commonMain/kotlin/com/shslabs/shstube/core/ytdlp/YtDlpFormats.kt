@@ -101,6 +101,14 @@ internal object YtDlpFormats {
         val cookies = (listOf(info) + formats).firstNotNullOfOrNull { it.str("cookies") }?.let(::cookieHeader)
         val pageHeaders = (info["http_headers"] as? JsonObject)?.mapValues { (it.value as? JsonPrimitive)?.contentOrNull.orEmpty() }.orEmpty() +
             (cookies?.let { mapOf("Cookie" to it) } ?: emptyMap())
+        // A YouTube split stream can have headers on each format and none on the root object.
+        fun formatHeaders(headers: Map<String, String>) = when {
+            allVideoQualities -> headers
+            info.str("extractor_key") == "Youtube" || info.str("extractor") == "youtube" -> headers.filterKeys {
+                it.lowercase() in setOf("user-agent", "accept", "accept-language", "origin", "referer")
+            }
+            else -> emptyMap()
+        }
         data class F(
             val url: String, val ext: String, val height: Int, val width: Int, val hasV: Boolean, val hasA: Boolean,
             val proto: StreamProtocol?, val size: Long, val abr: Double, val tbr: Double, val note: String?,
@@ -129,9 +137,9 @@ internal object YtDlpFormats {
                 url = url, ext = ext, height = (f.num("height") ?: 0.0).toInt(), width = (f.num("width") ?: 0.0).toInt(),
                 // No codec info at all (e.g. Facebook's progressive "sd"/"hd" files): a video container means video + audio.
                 hasV = vcodec != null || (vcodec == null && acodec == null && (f.num("height") != null || ext in VIDEO_EXTS) &&
-                    (!allVideoQualities || (f["vcodec"] as? JsonPrimitive)?.contentOrNull != "none")),
+                    (f["vcodec"] as? JsonPrimitive)?.contentOrNull != "none"),
                 hasA = acodec != null || (vcodec == null && acodec == null &&
-                    (!allVideoQualities || (f["acodec"] as? JsonPrimitive)?.contentOrNull != "none")),
+                    (f["acodec"] as? JsonPrimitive)?.contentOrNull != "none"),
                 // Exact size, yt-dlp's estimate, or bitrate × duration; the sheet asks the server for any still unknown.
                 proto = proto, size = f.long("filesize") ?: f.long("filesize_approx")
                     ?: (f.num("tbr") ?: f.num("vbr") ?: f.num("abr"))?.let { kbps -> duration?.let { (kbps * 1000 / 8 * it).toLong() } } ?: -1,
@@ -156,7 +164,7 @@ internal object YtDlpFormats {
             }.maxByOrNull { it.abr }
         }
         // Every distinct audio format, best first (the sheet shows the top two; "More formats" shows them all).
-        audioOnly.sortedByDescending { it.abr }.distinctBy { if (allVideoQualities) it.url else it.ext to (it.abr / 8).toInt() }
+        audioOnly.sortedWith(compareBy({ it.proto != StreamProtocol.HTTP }, { -it.abr })).distinctBy { if (allVideoQualities) it.url else it.ext to (it.abr / 8).toInt() }
             .let { if (allVideoQualities) it else it.take(8) }.forEachIndexed { i, a ->
             options += DownloadOption(
                 id = "ya$i", kind = FormatKind.AUDIO,
@@ -164,7 +172,7 @@ internal object YtDlpFormats {
                 info = "Audio", ext = if (a.proto == StreamProtocol.HLS) "m4a" else a.ext,
                 mimeType = when (a.ext) { "mp3" -> "audio/mpeg"; "webm" -> "audio/webm"; "ogg", "opus" -> "audio/ogg"; else -> "audio/mp4" },
                 url = a.url, sizeBytes = a.size, bitrate = a.abr.toInt(), protocol = a.proto!!,
-                headers = if (allVideoQualities) a.headers else emptyMap(),
+                headers = formatHeaders(a.headers),
             )
         }
         // One choice per height: muxed file > video+audio merge > HLS.
@@ -176,14 +184,15 @@ internal object YtDlpFormats {
             val h = list.first().height
             val muxed = list.filter { it.hasA && it.video.rank < Codecs.UNUSABLE }
                 .sortedWith(compareBy({ it.proto != StreamProtocol.HTTP }, { it.ext != "mp4" }, { it.video.rank }, { -it.tbr }))
-            muxed.firstOrNull()?.let { return@mapNotNull Triple(h, it, null as F?) }
+            muxed.firstOrNull { it.proto == StreamProtocol.HTTP }?.let { return@mapNotNull Triple(h, it, null as F?) }
             val vOnly = list.filter { !it.hasA && it.video.rank < Codecs.UNUSABLE && (it.ext in setOf("mp4", "webm") || it.proto == StreamProtocol.HLS) }
-                .sortedWith(compareBy({ it.video.rank }, { -it.tbr }))
+                .sortedWith(compareBy({ it.proto != StreamProtocol.HTTP }, { it.video.rank }, { -it.tbr }))
             // AAC → MP4 (plays everywhere) first; VP9 can also go with Opus into WebM.
             vOnly.firstNotNullOfOrNull { v ->
                 (bestAudioFor(v.proto!!, false) ?: if (v.video == Codecs.Video.VP9) bestAudioFor(v.proto, true) else null)
                     ?.let { a -> Triple(h, v, a) }
-            } ?: vOnly.firstOrNull()?.takeIf { explicitlySilent }?.let { Triple(h, it, null) }
+            } ?: muxed.firstOrNull()?.let { Triple(h, it, null) }
+                ?: vOnly.firstOrNull()?.takeIf { explicitlySilent }?.let { Triple(h, it, null) }
         }.let { videos ->
             if (allVideoQualities) videos.sortedWith(compareByDescending<Triple<Int, F, F?>> {
                 if (it.second.width in 1 until it.first) it.second.width else it.first
@@ -220,7 +229,7 @@ internal object YtDlpFormats {
                 sizeBytes = v.size, audioSizeBytes = a?.size ?: -1, height = res, protocol = v.proto!!,
                 bitrate = if (allVideoQualities) v.tbr.toInt() else 0,
                 label = if (allVideoQualities && res > 0) "${res}p" else if (res >= 1080) "HD" else null,
-                headers = if (allVideoQualities) a?.headers.orEmpty() + v.headers else emptyMap(),
+                headers = formatHeaders(a?.headers.orEmpty() + v.headers),
             )
         }
         val extractionSource = if (allVideoQualities) videos.lastOrNull { it.second.hasA && (it.first >= 240 || it.first == 0) }
@@ -229,7 +238,7 @@ internal object YtDlpFormats {
             options.add(if (allVideoQualities) options.size else 0, DownloadOption(
                 id = "yx", kind = FormatKind.AUDIO, title = "M4A (audio only)", info = "Music from this video", ext = "m4a", mimeType = "audio/mp4",
                 url = v.url, audioUrl = a?.url, sizeBytes = v.size, height = h, protocol = v.proto!!, extractAudio = true,
-                headers = if (allVideoQualities) v.headers else emptyMap(),
+                headers = formatHeaders(v.headers),
             ))
         }
         if (options.isEmpty()) return null

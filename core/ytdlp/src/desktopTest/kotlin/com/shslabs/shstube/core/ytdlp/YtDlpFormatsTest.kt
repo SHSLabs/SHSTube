@@ -7,6 +7,34 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class YtDlpFormatsTest {
+    @Test fun youtubeSplitHttpRetainsScopedHeadersWhenHlsAlsoExists() {
+        val info = Json.parseToJsonElement("""{"extractor_key":"Youtube","formats":[
+            {"format_id":"hls","url":"https://example.org/playlist","protocol":"m3u8_native","height":720,"ext":"mp4"},
+            {"format_id":"v","url":"https://example.org/video","protocol":"https","height":720,"ext":"mp4",
+              "acodec":"none","http_headers":{"User-Agent":"video","Cookie":"private"}},
+            {"format_id":"a","url":"https://example.org/audio","protocol":"https","ext":"m4a","acodec":"mp4a.40.2",
+              "vcodec":"none","http_headers":{"Origin":"https://example.org","Authorization":"private"}}
+        ]}""").jsonObject
+        val page = checkNotNull(YtDlpFormats.toPage(info))
+        val video = page.options.single { it.height == 720 }
+        assertEquals("https://example.org/video", video.url)
+        assertEquals("https://example.org/audio", video.audioUrl)
+        assertEquals(mapOf("User-Agent" to "video", "Origin" to "https://example.org"), video.headers)
+    }
+
+    @Test fun bundledEngineOutputOffersProgressiveAndHlsChoices() {
+        val root = System.getenv("SHSTUBE_YTD_DIR")
+        org.junit.Assume.assumeTrue(root != null)
+        fun options(name: String): List<com.shslabs.shstube.core.model.DownloadOption> {
+            val json = Json.parseToJsonElement(java.io.File(root, "ytd-$name.json").readText()).jsonObject
+            return checkNotNull(YtDlpFormats.fromRoot(json, json.getValue("webpage_url").toString().trim('"'))).options
+                .filter { it.kind == com.shslabs.shstube.core.model.FormatKind.VIDEO }
+        }
+        assertEquals(com.shslabs.shstube.core.model.StreamProtocol.HTTP, options("flower").single().protocol)
+        assertEquals(setOf(184, 288, 480, 720, 1080), options("hls").filter {
+            it.protocol == com.shslabs.shstube.core.model.StreamProtocol.HLS }.map { it.height }.toSet())
+    }
+
     private fun fmt(id: String, vcodec: String, acodec: String, ext: String, height: Int?, tbr: Double, abr: Double = 0.0) =
         """{"format_id":"$id","url":"https://cdn.example/$id","protocol":"https","vcodec":"$vcodec","acodec":"$acodec",
            "ext":"$ext","height":${height ?: "null"},"tbr":$tbr,"abr":$abr}"""

@@ -7,6 +7,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class YouTubeSessionTest {
+    @Test fun streamClientContextIsLimitedToHttpsVideoHosts() {
+        fun headers(host: String, client: String) = youtubeStreamHeaders("$host/videoplayback?id=1&c=$client&itag=140")
+        val cdn = "https://media.googlevideo.com"
+        assertEquals("https://www.youtube.com", headers(cdn, "WEB")["Origin"])
+        assertEquals(setOf("User-Agent"), headers(cdn, "VISIONOS").keys)
+        assertEquals(emptyMap<String, String>(), headers(cdn, "UNKNOWN"))
+        assertEquals(emptyMap<String, String>(), headers("https://othergooglevideo.com", "WEB"))
+        assertEquals(emptyMap<String, String>(), headers("http://media.googlevideo.com", "VISIONOS"))
+    }
+
     @Test
     fun mergesBrowserAndExtractorCookiesWithoutDuplicatingNames() {
         val bridge = YouTubeSessionInterceptor { "SID=browser-test; CONSENT=browser-consent" }

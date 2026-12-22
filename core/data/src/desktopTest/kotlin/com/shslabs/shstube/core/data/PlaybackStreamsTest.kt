@@ -3,6 +3,9 @@ package com.shslabs.shstube.core.data
 import com.shslabs.shstube.core.extractor.*
 import com.shslabs.shstube.core.model.*
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -13,6 +16,51 @@ class PlaybackStreamsTest {
         emptyList(), emptyList(), null)
     private fun split(height: Int) = DownloadOption("$height", FormatKind.VIDEO, "Video", "", "mp4", "video/mp4",
         "https://media.example/$height", audioUrl = "https://media.example/audio", height = height)
+
+    @Test fun stalledNativeCallDoesNotDelayTheAlternativeUntilItsOwnTimeout() = runBlocking {
+        val gate = CountDownLatch(1)
+        val native = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(MediaExtractor::class.java)) { _, method, _ ->
+            check(method.name == "details")
+            gate.await(20, TimeUnit.SECONDS)
+            details
+        } as MediaExtractor
+        val repo = MediaRepositoryImpl(native) {
+            object : UniversalExtractor {
+                override val isReady = true
+                override suspend fun update(): String? = null
+                override suspend fun extract(url: String, headers: Map<String, String>) =
+                    ExtractedPage("site", null, null, listOf(split(720)), emptyMap())
+            }
+        }
+        try {
+            val result = withTimeout(8_000) { repo.details(watch) }
+            assertEquals(split(720).url, result.videoStream()?.url)
+            assertSame(result, repo.details("https://youtu.be/aqz-KE-bpKQ"))
+        } finally { gate.countDown() }
+    }
+
+    @Test fun songMissRunsEachExtractorOnlyOnce() = runBlocking {
+        var siteCalls = 0
+        var nativeCalls = 0
+        val native = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(MediaExtractor::class.java)) { _, method, _ ->
+            check(method.name == "details")
+            nativeCalls++
+            details.copy(audioPlaybackUrl = "audio")
+        } as MediaExtractor
+        val repo = MediaRepositoryImpl(native) {
+            object : UniversalExtractor {
+                override val isReady = true
+                override suspend fun update(): String? = null
+                override suspend fun extract(url: String, headers: Map<String, String>): ExtractedPage? {
+                    siteCalls++
+                    return null
+                }
+            }
+        }
+        assertEquals("audio", repo.songDetails(watch).audioPlaybackUrl)
+        assertEquals(1, siteCalls)
+        assertEquals(1, nativeCalls)
+    }
 
     @Test fun autoAndQualityKeepAudioOnSplitOnlySources() {
         for (h in listOf(240, 360, 720, 1080, 2160)) {

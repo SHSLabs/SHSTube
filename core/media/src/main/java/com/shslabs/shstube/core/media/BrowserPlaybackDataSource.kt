@@ -39,7 +39,7 @@ object BrowserPlaybackDataSource {
         val uri = item.localConfiguration?.uri?.toString() ?: return null
         if (uri != request.uri) return null
         val origin = uri.toHttpUrlOrNull() ?: return null
-        return DataSource.Factory { DefaultDataSource(context, BrowserHttpSource(origin, request.headers)) }
+        return DataSource.Factory { DefaultDataSource(context, ChunkedHttpDataSource(BrowserHttpSource(origin, request.headers))) }
     }
 
     // Redirects are handled below so credentials cannot follow a stream onto an unrelated origin.

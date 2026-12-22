@@ -15,6 +15,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TubeCatalogTest {
+    @Test fun publicSearchNetworkToRoom() = runBlocking {
+        org.junit.Assume.assumeTrue(System.getenv("SHSTUBE_LIVE") == "1")
+        val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
+        val transport = HttpClient(OkHttp)
+        try {
+            val catalog = TubeCatalog(db.musicDao(), PublicVideoSearch::search) { InnerTube(transport) }
+            val page = catalog.page(CatalogLink("Search", "Search", "music"))
+            val songs = page.shelves.flatMap { it.links }.mapNotNull { it.track }.distinctBy { it.key }
+            assertTrue(songs.isNotEmpty())
+            catalog.saveQueueMetadata(songs)
+            println("Network to Room: ${songs.size} songs from ${page.shelves.first().title}")
+            assertEquals(songs.size, db.musicDao().tracks().size)
+        } finally { transport.close(); db.close() }
+    }
+
     @Test fun publicSearchAndEmptyMusicResponseRetainPlayableIds() = runBlocking {
         val html = System.getenv("SHSTUBE_YT_SEARCH_HTML")?.let { java.io.File(it).readText() }
             ?: """<script>var ytInitialData = {"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"example_123","title":{"runs":[{"text":"Song"}]},"lengthText":{"simpleText":"3:02"}}}]}}]}}}}};</script>"""
@@ -75,6 +90,9 @@ class TubeCatalogTest {
             assertEquals("https://www.youtube.com/watch?v=$id", track.sourcePage)
             assertEquals(track, catalog.page(CatalogLink("Radio", "Radio", id)).shelves.single().links.single().track)
             assertEquals("One line", catalog.lyrics(id))
+            // One queue lookup for Radio, one shared by the timed and plain lyrics readers.
+            assertEquals(2, calls.count { it.url.pathSegments.last() == "next" })
+            assertEquals(2, calls.count { it.url.pathSegments.last() == "browse" })
             assertTrue(calls.map { it.url.pathSegments.last() }.containsAll(listOf("search", "next", "browse")))
             calls.forEach { req ->
                 assertNull(req.header("Authorization"))

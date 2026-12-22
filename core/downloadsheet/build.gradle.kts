@@ -3,6 +3,7 @@ plugins {
 }
 
 kotlin {
+    sourceSets.desktopTest.dependencies { implementation(projects.core.ytdlp) }
     sourceSets.commonMain.dependencies {
         implementation(projects.core.model)
         implementation(projects.core.common)

@@ -140,7 +140,17 @@ class TubeCatalog internal constructor(
         dao.upsertTracks(tracks.distinctBy { it.key }.map { it.asMusicEntity() })
     }
 
-    suspend fun lyrics(videoId: String) = withContext(Dispatchers.IO) { client.lyricsForVideo(videoId)?.text }
+    suspend fun lyrics(videoId: String): String? = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(15_000) {
+            val id = client.watchQueue(videoId = videoId).lyricsBrowseId ?: return@withTimeoutOrNull null
+            // The same tab may have timed lyrics on a mobile client but no description shelf on web.
+            val lines = try { withTimeoutOrNull(5_000) { client.syncedLyrics(id)?.lines } }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            lines?.joinToString("\n") { it.text }?.takeIf { it.isNotBlank() }
+                ?: client.lyrics(id)?.text?.takeIf { it.isNotBlank() }
+        }
+    }
 
     suspend fun clearMetadataCache() {
         homeCache = null

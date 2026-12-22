@@ -23,6 +23,8 @@ interface MediaRepository {
     suspend fun trending(page: Any? = null): Page<MediaItem>
     suspend fun musicHome(): List<MediaSection>
     suspend fun details(url: String, forceRefresh: Boolean = false): VideoDetails
+    /** Prefer the site's complete audio ladder; a miss must only try each engine once. */
+    suspend fun songDetails(url: String): VideoDetails
     suspend fun comments(url: String, page: Any? = null): Page<Comment>
     suspend fun channel(url: String, page: Any? = null): ChannelDetails
     suspend fun channelTab(url: String, tab: com.shslabs.shstube.core.model.ChannelTab, page: Any? = null): Page<MediaItem>

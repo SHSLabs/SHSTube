@@ -15,7 +15,7 @@ import androidx.media3.datasource.TransferListener
  */
 @UnstableApi
 class ChunkedHttpDataSource(
-    private val upstream: HttpDataSource,
+    private val upstream: DataSource,
     private val chunkSize: Long = 4L * 1024 * 1024,
 ) : DataSource {
     private var spec: DataSpec? = null
@@ -27,7 +27,7 @@ class ChunkedHttpDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         spec = dataSpec
-        chunking = dataSpec.uri.host?.endsWith("googlevideo.com") == true
+        chunking = dataSpec.uri.host?.let { it == "googlevideo.com" || it.endsWith(".googlevideo.com") } == true
         if (!chunking) return upstream.open(dataSpec)
         position = dataSpec.position
         end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) position + dataSpec.length else C.LENGTH_UNSET.toLong()

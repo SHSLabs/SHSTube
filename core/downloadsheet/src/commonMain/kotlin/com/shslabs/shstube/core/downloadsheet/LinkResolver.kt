@@ -23,17 +23,16 @@ class LinkResolver(
     suspend fun resolveSong(song: MusicTrack): SheetUi {
         require(song.key.source == MusicSource.YOUTUBE && song.key.id.matches(Regex("[A-Za-z0-9_-]{11}")))
         val url = "https://www.youtube.com/watch?v=${song.key.id}"
-        val page = try { universal.extract(url) }
+        val page = try { media.songDetails(url) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         val formats = page?.options.orEmpty().songFormats()
-        val result = if (formats.isNotEmpty()) SheetUi(loading = false, options = formats, headers = page?.headers.orEmpty())
-            else resolve(url).let { it.copy(options = it.options.songFormats()) }
         val artist = song.credits.joinToString { it.name }
-        return result.copy(pageUrl = url, title = if (artist.isBlank()) song.title else "$artist - ${song.title}",
-            thumbnail = song.artwork.firstOrNull()?.url ?: page?.thumbnail ?: result.thumbnail,
-            durationSec = song.durationMs?.div(1000) ?: result.durationSec,
-            error = if (result.options.isEmpty()) "No downloadable audio found" else result.error)
+        return SheetUi(loading = false, options = formats, pageUrl = url,
+            title = if (artist.isBlank()) song.title else "$artist - ${song.title}",
+            thumbnail = song.artwork.firstOrNull()?.url ?: page?.item?.thumbnail,
+            durationSec = song.durationMs?.div(1000) ?: page?.item?.durationSec ?: -1L,
+            error = if (formats.isEmpty()) "No downloadable audio found" else null)
     }
 
     /** Never throws (except cancellation): a link that can't be read comes back with [SheetUi.error] set. */
