@@ -36,6 +36,7 @@ class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashLog()
         startKoin {
             androidContext(this@SHSTubeApplication)
             modules(analyticsModule, updateModule, dataModule, downloadModule, mediaModule, downloadSheetModule, ytDlpModule)
@@ -49,9 +50,10 @@ class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
         }
         appScope.launch {
             val library = get<LibraryRepository>()
-            library.purgeExpiredTrash()
+            runCatching { library.purgeExpiredTrash() }
             // Files already in the download folder (e.g. after a reinstall) show up in the library again.
-            library.importFolder(get<SettingsRepository>().current().downloadDir)
+            runCatching { library.importFolder(get<SettingsRepository>().current().downloadDir) }
+                .onFailure { android.util.Log.w("Library", "Download directory unavailable", it) }
         }
         // New-video alerts for followed channels: scheduled while the setting is on and something is followed.
         appScope.launch {
@@ -77,6 +79,24 @@ class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
                 val country = region.ifBlank { detectCountry(this@SHSTubeApplication) }
                 get<NewPipeMediaExtractor>().setRegion(java.util.Locale.getDefault().language.ifBlank { "en" }, country)
             }
+        }
+    }
+
+    private fun installCrashLog() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler() ?: return
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                // Exclude exception messages, which may contain signed URLs or private paths.
+                runCatching {
+                    noBackupFilesDir.resolve("last-crash.txt").bufferedWriter().use { out ->
+                        out.appendLine("${java.util.Date()} · Android ${android.os.Build.VERSION.SDK_INT}")
+                        generateSequence(error) { it.cause }.take(5).forEach { cause ->
+                            out.appendLine(cause.javaClass.name)
+                            cause.stackTrace.take(32).forEach { out.appendLine(it.toString()) }
+                        }
+                    }
+                }
+            } finally { previous.uncaughtException(thread, error) }
         }
     }
 

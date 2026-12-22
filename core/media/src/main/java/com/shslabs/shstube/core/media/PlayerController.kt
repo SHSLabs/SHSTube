@@ -18,7 +18,8 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.google.common.util.concurrent.MoreExecutors
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -142,9 +143,20 @@ class PlayerController(
     var onPositionSave: ((id: String, positionMs: Long) -> Unit)? = null
 
     private var connectionGeneration = 0L
+    private val main = Handler(Looper.getMainLooper())
     private fun withController(block: (MediaController) -> Unit) {
+        if (Looper.myLooper() != main.looper) {
+            main.post { withController(block) }
+            return
+        }
         val c = _player.value as? MediaController
-        if (c != null) { block(c); return }
+        if (c != null) {
+            try { block(c) } catch (failure: RuntimeException) {
+                android.util.Log.e("PlayerController", "Playback request failed", failure)
+                _state.update { it.copy(error = "The player request could not be completed", isBuffering = false) }
+            }
+            return
+        }
         pending += block
         if (connecting) return
         connecting = true
@@ -178,6 +190,7 @@ class PlayerController(
             connecting = false
             val controller = runCatching { future.get() }.getOrNull()
             if (controller == null) {
+                _state.update { it.copy(error = "Could not connect to playback service", isBuffering = false) }
                 pending.clear()
                 restoreStarted = false
                 return@addListener
@@ -203,7 +216,7 @@ class PlayerController(
                 }
             }
             startTicker()
-        }, MoreExecutors.directExecutor())
+        }, java.util.concurrent.Executor { main.post(it) })
     }
 
     fun connect() {
@@ -350,7 +363,7 @@ class PlayerController(
             startOf = { id -> queue.firstOrNull { it.occurrenceId == id }?.let(::startPosition) ?: 0 }
         }
         c.setMediaItems(queue.map { it.toMediaItem() }, startIndex, start)
-        c.playbackParameters = PlaybackParameters(prefs.playbackSpeed)
+        c.playbackParameters = PlaybackParameters(prefs.playbackSpeed.takeIf { it.isFinite() }?.coerceIn(0.25f, 3f) ?: 1f)
         first?.let { markOpened(it) }
         setAudioOnlyInternal(c, audioOnly || items.getOrNull(startIndex)?.isVideo == false)
         c.prepare()
@@ -837,7 +850,7 @@ class PlayerController(
     }
 
     private fun PlayItem.toMediaItem(): MediaItem {
-        val uri = Uri.parse(uri)
+        val uri = if (uri.startsWith('/')) Uri.fromFile(java.io.File(uri)) else Uri.parse(uri)
         return MediaItem.Builder()
             .setMediaId(occurrenceId)
             .setUri(uri)

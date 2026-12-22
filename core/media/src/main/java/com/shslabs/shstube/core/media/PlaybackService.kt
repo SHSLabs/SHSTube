@@ -103,9 +103,9 @@ class PlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK))
-        val launch = packageManager.getLaunchIntentForPackage(packageName)!!
-            .putExtra("open", "player")
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+            ?.putExtra("open", "player")
+            ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         exo = player
         player.addListener(notificationListener)
         // Native queue commands remain available to notification, lock-screen and external controllers.
@@ -136,7 +136,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
         session = MediaSession.Builder(this, sessionPlayer)
-            .setSessionActivity(PendingIntent.getActivity(this, 7, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .apply { if (launch != null) setSessionActivity(PendingIntent.getActivity(this@PlaybackService, 7, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)) }
             .setMediaButtonPreferences(listOf(
                 CommandButton.Builder(CommandButton.ICON_PREVIOUS)
                     .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
@@ -161,8 +161,9 @@ class PlaybackService : MediaSessionService() {
                     controller: MediaSession.ControllerInfo,
                     mediaItems: MutableList<MediaItem>,
                 ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(
-                    mediaItems.map { item ->
+                    mediaItems.mapNotNull { item ->
                         val uri = item.requestMetadata.mediaUri ?: item.localConfiguration?.uri
+                        if (uri == null || uri == Uri.EMPTY) return@mapNotNull null
                         item.buildUpon().setUri(uri).setSubtitleConfigurations(subtitlesOf(item)).build()
                     }.toMutableList(),
                 )
@@ -231,14 +232,14 @@ class PlaybackService : MediaSessionService() {
             org.koin.java.KoinJavaComponent.get<PlayerController>(PlayerController::class.java).serviceClosing(player)
             player.removeListener(notificationListener)
         }
+        // ExoPlayer posts its release to the preloader's looper and waits for it.
+        // Quitting the looper first can strand the release and its codec surfaces.
+        session?.release()
+        session = null
+        exo?.release()
         exo = null
         preloader?.release()
         preloader = null
-        session?.run {
-            player.release()
-            release()
-        }
-        session = null
         super.onDestroy()
     }
 

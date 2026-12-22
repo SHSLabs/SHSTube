@@ -101,6 +101,8 @@ internal class NeighbourPreloader(private val context: Context, private val base
     /** A new queue: drops what was preloaded for the old one. Called before the player gets the new items. */
     fun newQueue(order: Map<String, Int>) {
         manager.reset()
+        sizes.clear()
+        keyframes.clear()
         added.clear(); ids.clear()
         ready = false
         this.order = order
@@ -135,7 +137,7 @@ internal class NeighbourPreloader(private val context: Context, private val base
         if (wanted.isEmpty()) return
         lookups.execute {
             for ((id, uri, saved) in wanted) keyframeBefore(uri, saved)?.let { keyframes[id] = saved to it }
-            main.post { manager.invalidate() }
+            main.post { if (!lookups.isShutdown) manager.invalidate() }
         }
     }
 

@@ -16,6 +16,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -56,6 +61,18 @@ fun SettingsScreen(actions: SettingsActions) {
     val updateState by updates.state.collectAsStateWithLifecycle()
     val backup = org.koin.compose.koinInject<com.shslabs.shstube.core.data.BackupManager>()
     val backupScope = androidx.compose.runtime.rememberCoroutineScope()
+    var crash by remember { mutableStateOf<String?>(null) }
+    val log = remember(context) { context.noBackupFilesDir.resolve("last-crash.txt") }
+    crash?.let { detail ->
+        AlertDialog(onDismissRequest = { crash = null }, title = { Text("Last crash") },
+            text = { Text(detail, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { crash = null }) { Text("Close") } },
+            dismissButton = { TextButton(onClick = {
+                backupScope.launch {
+                    crash = if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { !log.exists() || log.delete() }) null else "Could not delete log"
+                }
+            }) { Text("Delete") } })
+    }
     val backupOut = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         backupScope.launch {
@@ -158,9 +175,17 @@ fun SettingsScreen(actions: SettingsActions) {
                 }
             }
             // Moving to another phone: history, playlists, subscriptions, watch later and settings in one file.
-            item { GroupLabel("Backup") }
+            item { GroupLabel("Data, backup and diagnostics") }
             item {
                 SettingsGroup {
+                    NavRow(QtIcons.Info, "Crash log", "Last uncaught exception on this device") {
+                        backupScope.launch {
+                            crash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching { if (log.exists()) log.readText() else "No crashes recorded" }.getOrDefault("Could not read log")
+                            }
+                        }
+                    }
+                    RowDivider()
                     NavRow(QtIcons.Download, "Back up to a file", "History, playlists, subscriptions, watch later, settings") {
                         backupOut.launch("shs-tube-backup-" + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".json")
                     }
