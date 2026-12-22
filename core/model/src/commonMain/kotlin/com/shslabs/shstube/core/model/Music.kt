@@ -5,7 +5,7 @@ import java.net.URLEncoder
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class MusicSource { AUDIUS, ARCHIVE, MUSICBRAINZ, COVER_ART_ARCHIVE }
+enum class MusicSource { AUDIUS, ARCHIVE, MUSICBRAINZ, COVER_ART_ARCHIVE, YOUTUBE }
 
 /** Components are encoded separately; an Archive file, not its enclosing item, identifies a track. */
 @Serializable

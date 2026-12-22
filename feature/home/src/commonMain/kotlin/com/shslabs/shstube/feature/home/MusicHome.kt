@@ -122,6 +122,19 @@ class MusicViewModel(private val music: MusicRepository) : ViewModel() {
 
 @Composable
 internal fun MusicHome(actions: HomeActions) {
+    var library by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = MaterialTheme.spacing.lg)) {
+            TextButton({ library = false }, enabled = library) { Text("Discover") }
+            TextButton({ library = true }, enabled = !library) { Text("Library") }
+            TextButton(actions.openLibrary) { Text("Downloads") }
+        }
+        if (library) MusicLibrary(actions) else DiscoverMusic(actions)
+    }
+}
+
+@Composable
+private fun MusicLibrary(actions: HomeActions) {
     val vm = koinViewModel<MusicViewModel>()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val space = MaterialTheme.spacing

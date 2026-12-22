@@ -74,6 +74,20 @@ fun MusicPlayerScreen(onBack: () -> Unit) {
         Slider(value = state.speed.coerceIn(0.5f, 2f), onValueChange = controller::setSpeed, valueRange = 0.5f..2f,
             modifier = Modifier.semantics { contentDescription = "Music playback speed" })
         val track = current.musicTrack
+        if (track?.key?.source == com.shslabs.shstube.core.model.MusicSource.YOUTUBE) {
+            val catalog = koinInject<com.shslabs.shstube.core.data.music.TubeCatalog>()
+            var show by remember(track.key) { mutableStateOf(false) }
+            TextButton({ sheet.open(track.sourcePage) }) { Text("Download options") }
+            TextButton({ show = !show }) { Text(if (show) "Hide lyrics" else "Lyrics") }
+            if (show) {
+                val lyrics by produceState("Loading lyrics…", track.key) {
+                    value = try { catalog.lyrics(track.key.id) ?: "Lyrics unavailable" }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { "Could not load lyrics" }
+                }
+                Text(lyrics)
+            }
+        }
         if (track != null) MusicTrackActions(track)
         else current.historyKey?.let { page ->
             TextButton({ saveLegacy = true }, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Save to playlist") }

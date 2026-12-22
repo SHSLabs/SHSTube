@@ -7,6 +7,7 @@ import org.koin.dsl.module
 
 /** Reuses the plain transport, never a session/browser client. All provider schedulers are process singletons. */
 internal val musicDataModule = module {
+    single { TubeCatalog(get()) }
     single<MusicClock> { systemMusicClock }
     single { ProviderRequestScheduler(get()) }
     single { MusicMediaHttp(get()) }

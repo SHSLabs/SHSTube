@@ -141,12 +141,14 @@ internal fun MusicMetadataLine(label: String, value: String) {
 }
 
 internal val MusicSource.detailName: String get() = when (this) {
+    MusicSource.YOUTUBE -> "YouTube Music"
     MusicSource.AUDIUS -> "Audius"
     MusicSource.ARCHIVE -> "Internet Archive"
     MusicSource.MUSICBRAINZ -> "MusicBrainz"
     MusicSource.COVER_ART_ARCHIVE -> "Cover Art Archive"
 }
 internal val MusicSource.displayName: String get() = when (this) {
+    MusicSource.YOUTUBE -> "YouTube Music"
     MusicSource.AUDIUS -> "Audius"
     MusicSource.ARCHIVE -> "Internet Archive"
     MusicSource.MUSICBRAINZ -> "MusicBrainz"

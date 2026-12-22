@@ -17,7 +17,9 @@ object MusicPlayback {
         MusicKey.decode(requireNotNull(uri.getQueryParameter("key")))
     }.getOrNull()
     fun item(track: MusicTrack, occurrence: String = UUID.randomUUID().toString()) = PlayItem(
-        id = "music:${track.key.encoded()}", uri = uri(track.key), title = track.title,
+        id = "music:${track.key.encoded()}",
+        uri = if (track.key.source == MusicSource.YOUTUBE) OnlineAudio.uri("https://www.youtube.com/watch?v=${Uri.encode(track.key.id)}") else uri(track.key),
+        title = track.title,
         artist = track.credits.joinToString { it.name }, artwork = track.artwork.firstOrNull()?.url,
         isVideo = false, historyKey = track.key.encoded(), musicTrack = track,
         occurrenceId = occurrence, sourcePage = track.sourcePage,

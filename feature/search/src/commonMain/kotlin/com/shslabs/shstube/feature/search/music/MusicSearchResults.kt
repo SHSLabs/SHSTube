@@ -111,6 +111,7 @@ internal fun mergeSearchSnapshot(base: MusicSearchUiState, page: MusicSearchStat
 }
 
 internal fun MusicSource.label(): String = when (this) {
+    MusicSource.YOUTUBE -> "YouTube Music"
     MusicSource.AUDIUS -> "Audius"
     MusicSource.ARCHIVE -> "Internet Archive"
     MusicSource.MUSICBRAINZ -> "MusicBrainz"

@@ -264,6 +264,9 @@ fun AppNavHost(nav: NavHostController) {
             ) {
                 HomeScreen(
                     HomeActions(
+                        playSongs = { songs, index ->
+                            player.play(songs.map { com.shslabs.shstube.core.media.MusicPlayback.item(it) }, index, audioOnly = true)
+                        },
                         openSearch = { nav.navigate(SearchRoute(it)) },
                         openUrl = ::openUrl,
                         downloadUrl = ::downloadUrl,

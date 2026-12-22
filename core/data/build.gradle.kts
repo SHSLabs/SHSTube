@@ -7,6 +7,8 @@ kotlin {
     android { withHostTest {} }
     sourceSets.commonMain.dependencies {
         api(projects.core.model)
+        implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.14.0")
+        implementation("io.ktor:ktor-client-okhttp:3.6.2")
         api(projects.core.common)
         implementation(projects.core.database)
         implementation(projects.core.datastore)

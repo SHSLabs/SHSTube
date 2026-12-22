@@ -75,6 +75,7 @@ fun MusicTrackActions(track: MusicTrack, onPlaying: () -> Unit = {}) {
             modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text(if (favorite) "Remove from favorites" else "Add to favorites") }
         TextButton(onClick = { save = true }, shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Save to playlist") }
+        if (track.key.source != MusicSource.YOUTUBE) {
         val allowed = availability is MusicDownloadAvailability.Allowed && !checkingRights
         TextButton(onClick = { action {
             availability = null
@@ -85,6 +86,7 @@ fun MusicTrackActions(track: MusicTrack, onPlaying: () -> Unit = {}) {
         TextButton(onClick = { action { downloads.enqueue(track); message = "Download added. Progress is also in Downloads." } }, enabled = !busy && allowed,
             shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().heightIn(min = space.xxxxxl)) { Text("Download permitted file") }
         Text(availability?.reason() ?: if (checkingRights) "Checking recording download rights" else "Download permission has not been checked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (unavailable != null) Text(unavailable, style = MaterialTheme.typography.bodySmall)
         tasks.forEach { task ->
             Text("${task.status.name.lowercase().replace('_', ' ')} · ${(task.progress * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)

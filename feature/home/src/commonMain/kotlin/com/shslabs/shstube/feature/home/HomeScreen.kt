@@ -64,6 +64,7 @@ import org.koin.compose.viewmodel.koinViewModel
 
 /** Callbacks the app supplies so this feature never depends on other features. */
 class HomeActions(
+    val playSongs: (List<com.shslabs.shstube.core.model.MusicTrack>, Int) -> Unit,
     val openSearch: (String) -> Unit,
     val openUrl: (String) -> Unit,
     /** A link the user pasted/copied: go straight to downloading it. */

@@ -76,6 +76,9 @@ internal class MusicRepositoryImpl(
         }
     }
     override suspend fun track(key: MusicKey, refresh: Boolean): MusicResult<MusicTrack> = withContext(Dispatchers.Default) {
+        // Only display metadata is saved. The service resolves the live audio URL on open.
+        if (key.source == MusicSource.YOUTUBE) return@withContext savedTrack(key)?.let { MusicResult.Success(it) }
+            ?: MusicResult.Failure(MusicError(MusicErrorKind.NOT_FOUND, "Song metadata is unavailable"))
         if (key.source !in providers && key.source != MusicSource.MUSICBRAINZ) return@withContext unsupported()
         val snapshot = dao.track(key.encoded())?.let { row -> runCatching { row.asMusicTrack() }.getOrNull()?.let { row to it } }
         if (!refresh && snapshot != null && clock.nowMs() - snapshot.first.refreshedAt in 0L until 600_000L)
