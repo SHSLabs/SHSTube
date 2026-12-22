@@ -21,6 +21,10 @@ class MusicLocalFiles(private val music: MusicDao, private val downloads: Downlo
         }
 
     suspend fun lookup(key: MusicKey): MusicLocalFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (key.source == com.shslabs.shstube.core.model.MusicSource.YOUTUBE) {
+            val path = downloads.offlineSongs("https://www.youtube.com/watch?v=${key.id}").firstOrNull { File(it).run { isFile && canRead() && length() > 0 } }
+            return@withContext if (path == null) MusicLocalFile.None else MusicLocalFile.Available(File(path).toURI().toString())
+        }
         var missing = false
         for (link in music.linksForTrack(key.encoded())) {
             val task = link.downloadId?.let { downloads.get(it) } ?: continue

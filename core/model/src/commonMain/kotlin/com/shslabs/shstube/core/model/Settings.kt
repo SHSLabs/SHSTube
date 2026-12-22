@@ -57,6 +57,8 @@ data class AppSettings(
     /** YouTube downloads keep their captions beside the video (.srt). */
     val saveSubtitles: Boolean = true,
     val subtitleLanguages: String = "",
+    val musicDataSaver: Boolean = false,
+    val musicLyrics: Boolean = true,
     /** The format the download sheet starts on: "ASK" (about 720p), "P360", "P720", "P1080", "BEST", "AUDIO", "MP3". */
     val defaultQuality: String = "ASK",
     /** Skip sponsor segments, intros and self-promotion in YouTube videos (SponsorBlock, community-made). */

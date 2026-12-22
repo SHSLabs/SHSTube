@@ -58,6 +58,8 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         val autoSubtitles = booleanPreferencesKey("auto_subtitles")
         val saveSubtitles = booleanPreferencesKey("save_subtitles")
         val subtitleLanguages = stringPreferencesKey("subtitle_languages")
+        val musicDataSaver = booleanPreferencesKey("music_data_saver")
+        val musicLyrics = booleanPreferencesKey("music_lyrics")
         val defaultQuality = stringPreferencesKey("default_quality")
         val sponsorBlock = booleanPreferencesKey("sponsor_block")
         val pinnedFolders = stringPreferencesKey("pinned_folders")
@@ -111,6 +113,8 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
             p[K.autoSubtitles] = s.autoSubtitles
             p[K.saveSubtitles] = s.saveSubtitles
             p[K.subtitleLanguages] = s.subtitleLanguages.take(256)
+            p[K.musicDataSaver] = s.musicDataSaver
+            p[K.musicLyrics] = s.musicLyrics
             p[K.defaultQuality] = s.defaultQuality
             p[K.sponsorBlock] = s.sponsorBlock
             p[K.pinnedFolders] = s.pinnedFolders.joinToString(",")
@@ -168,6 +172,8 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         autoSubtitles = p[K.autoSubtitles] ?: true,
         saveSubtitles = p[K.saveSubtitles] ?: true,
         subtitleLanguages = p[K.subtitleLanguages].orEmpty(),
+        musicDataSaver = p[K.musicDataSaver] ?: false,
+        musicLyrics = p[K.musicLyrics] ?: true,
         defaultQuality = p[K.defaultQuality] ?: "ASK",
         sponsorBlock = p[K.sponsorBlock] ?: true,
         pinnedFolders = p[K.pinnedFolders]?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty(),

@@ -14,6 +14,7 @@ sealed interface SheetTarget {
         val preview: MediaItem? = null,
         /** Skip HTTP lookup when a caller explicitly requires a live browser document. */
         val browserFirst: Boolean = false,
+        val song: com.shslabs.shstube.core.model.MusicTrack? = null,
     ) : SheetTarget
 
     /** Media found directly (browser sniffing, status saver): options are already known. */
@@ -52,6 +53,11 @@ class DownloadSheetController {
     }
 
     fun open(item: MediaItem) = open(item.url, item)
+
+    fun openSong(track: com.shslabs.shstube.core.model.MusicTrack) {
+        if (track.key.source != com.shslabs.shstube.core.model.MusicSource.YOUTUBE || !track.key.id.matches(Regex("[A-Za-z0-9_-]{11}"))) return
+        _target.value = SheetTarget.Page("https://www.youtube.com/watch?v=${track.key.id}", song = track)
+    }
 
     fun openDirect(target: SheetTarget) {
         _target.value = target

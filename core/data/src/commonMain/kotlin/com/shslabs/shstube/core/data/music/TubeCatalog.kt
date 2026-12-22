@@ -12,11 +12,13 @@ import kotlinx.coroutines.withContext
 data class CatalogLink(val title: String, val kind: String, val id: String = "", val params: String? = null,
     val image: String? = null, val track: MusicTrack? = null)
 data class CatalogShelf(val title: String, val links: List<CatalogLink>)
+class CatalogPage(val shelves: List<CatalogShelf>, val next: (suspend () -> CatalogPage)? = null)
 
 /** One anonymous client per process. Store display metadata only for selected queues. */
 class TubeCatalog internal constructor(private val dao: MusicDao) {
     private val client by lazy { InnerTube(HttpClient(OkHttp)) }
     private val source = MusicSource.YOUTUBE
+    @Volatile private var homeCache: Pair<Long, CatalogPage>? = null
 
     private fun link(item: YTItem): CatalogLink? {
         val kind = when (item) {
@@ -38,26 +40,60 @@ class TubeCatalog internal constructor(private val dao: MusicDao) {
         return CatalogLink(item.title, kind, item.id, (item as? BrowseLink)?.params, item.thumbnail, track)
     }
 
-    suspend fun shelves(target: CatalogLink): List<CatalogShelf> = withContext(Dispatchers.IO) {
-        val sections = when (target.kind) {
-            "Search" -> client.searchPage(target.id).sections
-            "Charts" -> client.charts().sections
-            "Moods" -> client.moodsAndGenres().sections
-            "Releases" -> client.browsePage("FEmusic_new_releases_albums").sections
-            "Browse" -> client.browsePage(target.id, target.params).sections
-            "Album" -> client.albumPage(target.id)?.let { listOf(Section(it.album.title, it.songs)) + it.sections }.orEmpty()
-            "Playlist" -> client.playlistPage(target.id)?.let { listOf(Section(it.playlist.title, it.items.items)) }.orEmpty()
-            "Artist" -> client.artistPage(target.id)?.sections.orEmpty()
-            "Radio" -> listOf(Section("Radio", client.watchQueue(videoId = target.id, playlistId = "RDAMVM${target.id}").items.items))
-            else -> client.home().sections
+    suspend fun page(target: CatalogLink): CatalogPage = withContext(Dispatchers.IO) {
+        fun browse(result: BrowsePage) = mapPage(target, result.sections, result.continuation)
+        when (target.kind) {
+            "Search" -> client.searchPage(target.id).let { mapPage(target, it.sections, it.continuation) }
+            "Charts" -> browse(client.charts())
+            "Moods" -> browse(client.moodsAndGenres())
+            "Releases" -> browse(client.browsePage("FEmusic_new_releases_albums"))
+            "Browse" -> browse(client.browsePage(target.id, target.params))
+            "Album" -> client.albumPage(target.id)?.let {
+                mapPage(target, listOf(Section(it.album.title, it.songs)) + it.sections, it.songsContinuation)
+            } ?: CatalogPage(emptyList())
+            "Playlist" -> client.playlistPage(target.id)?.let {
+                mapPage(target, listOf(Section(it.playlist.title, it.items.items)), it.items.continuation)
+            } ?: CatalogPage(emptyList())
+            "Artist" -> mapPage(target, client.artistPage(target.id)?.sections.orEmpty(), null)
+            "Radio" -> client.watchQueue(videoId = target.id, playlistId = "RDAMVM${target.id}").items.let {
+                mapPage(target, listOf(Section("Radio", it.items)), it.continuation)
+            }
+            else -> homeCache?.takeIf { System.currentTimeMillis() - it.first in 0L..300_000L }?.second
+                ?: browse(client.home()).also { if (it.shelves.isNotEmpty()) homeCache = System.currentTimeMillis() to it }
         }
-        sections.map { section -> CatalogShelf(section.title ?: target.title, section.items.mapNotNull(::link)) }
-            .filter { it.links.isNotEmpty() }
+    }
+
+    private fun mapPage(target: CatalogLink, sections: List<Section>, cursor: PageContinuation?, seen: Set<String> = emptySet()): CatalogPage {
+        val shelves = sections.map { section ->
+            val links = section.items.mapNotNull(::link) + listOfNotNull(section.more?.let(::link))
+            CatalogShelf(section.title ?: target.title, links)
+        }.filter { it.links.isNotEmpty() }
+        if (cursor == null || cursor.token in seen) return CatalogPage(shelves)
+        return CatalogPage(shelves) {
+            withContext(Dispatchers.IO) {
+                val previous = seen + cursor.token
+                val items = when (target.kind) {
+                    "Radio" -> client.moreQueue(cursor, "RDAMVM${target.id}")
+                    "Album", "Playlist" -> client.moreItems(cursor)
+                    "Search" -> client.moreSearchResults(cursor)
+                    else -> {
+                        val more = client.moreSections(cursor)
+                        return@withContext mapPage(target, more.sections, more.continuation, previous)
+                    }
+                }
+                mapPage(target, listOf(Section(target.title, items.items)), items.continuation, previous)
+            }
+        }
     }
 
     suspend fun saveQueueMetadata(tracks: List<MusicTrack>) = withContext(Dispatchers.IO) {
-        tracks.forEach { dao.upsertTrack(it.asMusicEntity()) }
+        dao.upsertTracks(tracks.distinctBy { it.key }.map { it.asMusicEntity() })
     }
 
     suspend fun lyrics(videoId: String) = withContext(Dispatchers.IO) { client.lyricsForVideo(videoId)?.text }
+
+    suspend fun clearMetadataCache() {
+        homeCache = null
+        dao.trimCache(0)
+    }
 }

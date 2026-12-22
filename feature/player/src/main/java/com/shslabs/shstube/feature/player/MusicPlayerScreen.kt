@@ -77,9 +77,11 @@ fun MusicPlayerScreen(onBack: () -> Unit) {
         if (track?.key?.source == com.shslabs.shstube.core.model.MusicSource.YOUTUBE) {
             val catalog = koinInject<com.shslabs.shstube.core.data.music.TubeCatalog>()
             var show by remember(track.key) { mutableStateOf(false) }
-            TextButton({ sheet.open(track.sourcePage) }) { Text("Download options") }
-            TextButton({ show = !show }) { Text(if (show) "Hide lyrics" else "Lyrics") }
-            if (show) {
+            val preferences = koinInject<com.shslabs.shstube.core.data.SettingsRepository>()
+            val settings by preferences.settings.collectAsStateWithLifecycle(com.shslabs.shstube.core.model.AppSettings())
+            TextButton({ sheet.openSong(track) }) { Text("Download options") }
+            if (settings.musicLyrics) TextButton({ show = !show }) { Text(if (show) "Hide lyrics" else "Lyrics") }
+            if (settings.musicLyrics && show) {
                 val lyrics by produceState("Loading lyrics…", track.key) {
                     value = try { catalog.lyrics(track.key.id) ?: "Lyrics unavailable" }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

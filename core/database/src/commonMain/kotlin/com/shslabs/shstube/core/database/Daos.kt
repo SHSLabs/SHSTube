@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DownloadDao {
+    @Query("SELECT filePath FROM downloads WHERE pageUrl = :page AND status = 'COMPLETED' AND type = 'AUDIO' AND deletedAt = 0 AND inVault = 0 AND clipEndMs <= clipStartMs ORDER BY completedAt DESC")
+    suspend fun offlineSongs(page: String): List<String>
+
     @Query("SELECT * FROM downloads WHERE headers LIKE '%\"X-SHS-Music-Intent\":\"' || :intent || '\"%' ORDER BY id DESC LIMIT 1")
     suspend fun musicIntent(intent: String): DownloadEntity?
 

@@ -26,6 +26,7 @@ interface MusicDao {
     @Query("SELECT * FROM music_tracks")
     suspend fun tracks(): List<MusicTrackEntity>
     @Upsert suspend fun upsertTrack(track: MusicTrackEntity)
+    @Upsert suspend fun upsertTracks(tracks: List<MusicTrackEntity>)
     @Query("SELECT t.* FROM music_tracks t JOIN music_favorites f ON t.trackKey = f.trackKey ORDER BY f.favoritedAt DESC")
     fun favorites(): Flow<List<MusicTrackEntity>>
     @Query("SELECT * FROM music_favorites")

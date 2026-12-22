@@ -23,6 +23,7 @@ private val destinations = listOf(CatalogLink("Home", "Home"), CatalogLink("Char
 @Composable
 internal fun DiscoverMusic(actions: HomeActions) {
     val catalog = koinInject<TubeCatalog>()
+    val downloads = koinInject<com.shslabs.shstube.core.downloadsheet.DownloadSheetController>()
     val space = MaterialTheme.spacing
     var query by remember { mutableStateOf("") }
     var target by remember { mutableStateOf(destinations.first()) }
@@ -30,6 +31,9 @@ internal fun DiscoverMusic(actions: HomeActions) {
     var shelves by remember { mutableStateOf(emptyList<CatalogShelf>()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var next by remember(target, retry) { mutableStateOf<(suspend () -> CatalogPage)?>(null) }
+    var more by remember(target, retry) { mutableStateOf(false) }
+    var failedMore by remember(target, retry) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val scroll = rememberLazyListState()
     LaunchedEffect(target, retry) {
@@ -39,10 +43,29 @@ internal fun DiscoverMusic(actions: HomeActions) {
         scroll.scrollToItem(0)
         try {
             if (target.kind == "Search") delay(350)
-            shelves = catalog.shelves(target)
+            val page = catalog.page(target)
+            next = page.next
+            val results = page.shelves
+            val picks = results.flatMap { it.links }.filter { it.track != null }.distinctBy { it.id }.take(12)
+            shelves = if (target.kind == "Home" && picks.isNotEmpty() && results.none { it.title.equals("Quick picks", true) })
+                listOf(CatalogShelf("Quick picks", picks)) + results else results
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { error = "Could not load YouTube Music" }
         loading = false
+    }
+    LaunchedEffect(target, retry, more) {
+        if (!more) return@LaunchedEffect
+        failedMore = false
+        try {
+            next?.invoke()?.let { page ->
+                shelves = if (target.kind in setOf("Playlist", "Radio", "Album") && shelves.isNotEmpty()) {
+                    listOf(shelves.first().copy(links = shelves.first().links + page.shelves.flatMap { it.links })) + shelves.drop(1)
+                } else shelves + page.shelves
+                next = page.next
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { failedMore = true }
+        more = false
     }
     Column(Modifier.fillMaxSize().padding(horizontal = space.lg)) {
         OutlinedTextField(query, { text ->
@@ -56,12 +79,12 @@ internal fun DiscoverMusic(actions: HomeActions) {
             verticalArrangement = Arrangement.spacedBy(space.md)) {
             if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if (error != null) item { TextButton({ retry++ }) { Text("$error · Retry") } }
-            else if (!loading && shelves.isEmpty()) item { Text("No music found") }
+            else if (!loading && shelves.isEmpty() && next == null) item { Text("No music found") }
             items(shelves) { shelf ->
                 Text(shelf.title, style = MaterialTheme.typography.titleLarge)
                 val songs = remember(shelf) { shelf.links.mapNotNull { it.track } }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(space.md)) {
-                    items(shelf.links) { link ->
+                    itemsIndexed(shelf.links) { index, link ->
                         val track = link.track
                         Column(Modifier.width(space.xxxxxl * 3)) {
                             Column(Modifier.clickable {
@@ -69,7 +92,7 @@ internal fun DiscoverMusic(actions: HomeActions) {
                                 else scope.launch {
                                     try {
                                         catalog.saveQueueMetadata(songs)
-                                        actions.playSongs(songs, songs.indexOf(track))
+                                        actions.playSongs(songs, shelf.links.take(index).count { it.track != null })
                                     } catch (cancelled: CancellationException) { throw cancelled }
                                     catch (_: Exception) { error = "Could not start the queue" }
                                 }
@@ -81,10 +104,15 @@ internal fun DiscoverMusic(actions: HomeActions) {
                             }
                             if (track != null) {
                                 TextButton({ target = CatalogLink("Radio", "Radio", link.id); query = "" }) { Text("Radio") }
-                                TextButton({ actions.downloadUrl(track.sourcePage) }) { Text("Download") }
+                                TextButton({ downloads.openSong(track) }) { Text("Download") }
                             }
                         }
                     }
+                }
+            }
+            if (next != null) item {
+                TextButton({ more = true }, enabled = !more) {
+                    Text(when { more -> "Loading…"; failedMore -> "Could not load more · Retry"; else -> "Load more" })
                 }
             }
         }

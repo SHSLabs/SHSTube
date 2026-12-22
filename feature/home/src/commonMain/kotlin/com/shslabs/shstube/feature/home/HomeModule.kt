@@ -9,7 +9,6 @@ val homeModule = module {
     viewModel { HomeViewModel(get(), get(), get(), get(), get()) }
     viewModel { TorrentsViewModel(get()) }
     viewModel { YouTubeSearchViewModel(get(), get()) }
-    viewModel { MusicViewModel(get()) }
     viewModel { parameters -> MusicDetailsViewModel(get(), parameters.get(), parameters.get()) }
     viewModel { p -> MusicLocalPlaylistViewModel(get(), get(), p.get()) }
     viewModel { BulkViewModel(get(), get(), get()) }

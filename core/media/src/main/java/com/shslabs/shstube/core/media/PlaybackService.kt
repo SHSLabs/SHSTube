@@ -75,7 +75,10 @@ class PlaybackService : MediaSessionService() {
         // Songs queued by page address get their stream when the player reaches them (see OnlineAudio).
         val legacyDataSource = ResolvingDataSource.Factory(
             DefaultDataSource.Factory(this, ChunkedHttpDataSource.Factory(http)),
-            OnlineAudioResolver { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java) },
+            OnlineAudioResolver(
+                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicLocalFiles::class.java),
+                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.SettingsRepository::class.java),
+            ) { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java) },
         )
         val dataSource = MusicDataSourceFactory(legacyDataSource) {
             MusicStreamResolver(
