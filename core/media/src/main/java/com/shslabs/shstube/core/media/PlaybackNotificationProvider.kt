@@ -55,15 +55,28 @@ internal class PlaybackNotificationProvider(private val context: Context) : Medi
     override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean =
         delegate.handleCustomCommand(session, action, extras)
 
-    private fun decorate(session: MediaSession, original: MediaNotification): MediaNotification {
+    private fun decorate(session: MediaSession, original: MediaNotification): MediaNotification = try {
+        decorateExpanded(session, original)
+    } catch (error: RuntimeException) {
+        // An unavailable artwork URI or OEM RemoteViews failure must not end playback.
+        android.util.Log.w("PlaybackNotification", "Using system media controls", error)
+        original
+    }
+
+    private fun decorateExpanded(session: MediaSession, original: MediaNotification): MediaNotification {
         val player = session.player
         val position = player.currentPosition.coerceAtLeast(0)
         val duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET }
-        val artwork = (original.notification.getLargeIcon()?.loadDrawable(context) as? BitmapDrawable)?.bitmap
+        val artwork = (original.notification.getLargeIcon()?.loadDrawable(context) as? BitmapDrawable)?.bitmap?.takeUnless { it.isRecycled }
         if (artwork !== lastArtwork) {
+            // Hardware bitmaps reject getPixel(s). Scale before making a bounded software copy.
+            val size = logicalDimension(R.dimen.playback_artwork_width).toInt().coerceAtLeast(1)
+            val sample = artwork?.let { Bitmap.createScaledBitmap(it, size, size, true) }?.let {
+                if (Build.VERSION.SDK_INT >= 26 && it.config == Bitmap.Config.HARDWARE) it.copy(Bitmap.Config.ARGB_8888, false) else it
+            }
+            blendedArtwork = sample?.let(::fadeArtwork)
+            artworkBackground = artworkTint(sample)
             lastArtwork = artwork
-            blendedArtwork = artwork?.let(::fadeArtwork)
-            artworkBackground = artworkTint(artwork)
         }
         val background = artworkBackground
         val views = RemoteViews(context.packageName, R.layout.notification_playback).apply {

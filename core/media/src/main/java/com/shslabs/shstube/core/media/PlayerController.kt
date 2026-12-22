@@ -501,6 +501,7 @@ class PlayerController(
      * load it twice, and the preloader's buffered copy only matches the exact spot it was preloaded at.
      */
     private fun switchTo(c: Player, index: Int) {
+        if (index !in 0 until c.mediaItemCount) return
         val item = queue.getOrNull(index)
         val at = item?.let { PlaybackService.preloader?.startFor(it.occurrenceId) ?: startPosition(it) } ?: 0
         if (at > 0) resumeAtKeyframe(startSeek = false)
