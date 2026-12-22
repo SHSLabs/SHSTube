@@ -103,11 +103,15 @@ class LibraryViewModel(
 
     private suspend fun playNow(task: DownloadTask, audioOnly: Boolean = false) {
         val list = withContext(Dispatchers.IO) {
-            ui.value.done.filter { it.type == task.type && File(it.filePath).isFile }
+            fun playable(item: DownloadTask) = File(item.filePath).run { isFile && canRead() && length() > 0 }
+            if (!playable(task)) throw java.io.IOException("The selected file is unavailable")
+            ui.value.done.filter { it.type == task.type && playable(it) }
                 .let { if (it.any { item -> item.id == task.id }) it else listOf(task) }
         }
         val items = list.map { download ->
-            val track = musicFiles.trackForDownload(download.id)
+            // Folder imports have no provider link. Keep them independent of catalog lookups.
+            val track = if (download.pageUrl == null || download.type != ContentType.AUDIO) null
+                else musicFiles.trackForDownload(download.id)
             if (track == null) download.toPlayItem()
             else com.shslabs.shstube.core.media.MusicPlayback.item(track).copy(
                 id = "dl:${download.id}", startPositionMs = download.lastPlayedPositionMs)

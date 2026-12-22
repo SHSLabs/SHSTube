@@ -143,7 +143,8 @@ internal class LibraryRepositoryImpl(
         val known = dao.allPaths().toHashSet()
         val files = root.walkTopDown().maxDepth(2) + legacyRoots.asSequence().filter { it.isDirectory }.flatMap { it.walkTopDown() }
         val media = files.filter { f ->
-            f.isFile && !f.name.startsWith(".") && !f.name.endsWith(".video.mp4") && f.extension.lowercase() in MEDIA_EXT
+            f.isFile && f.canRead() && f.length() > 0 && !f.name.startsWith(".") &&
+                !f.name.endsWith(".video.mp4") && !f.name.endsWith(".encoding.mp3") && f.extension.lowercase() in MEDIA_EXT
         }.distinctBy { it.absolutePath }.toList()
         // Reconcile MediaStore even for files already recorded in Room.
         if (media.isNotEmpty()) scanFiles(media.map { it.absolutePath })
@@ -151,7 +152,8 @@ internal class LibraryRepositoryImpl(
         added.forEach { f ->
             val ext = f.extension.lowercase()
             val mime = when (ext) {
-                "m4a", "aac" -> "audio/mp4"; "mp3" -> "audio/mpeg"; "opus", "ogg" -> "audio/ogg"; "wav" -> "audio/wav"
+                "m4a" -> "audio/mp4"; "aac" -> "audio/aac"; "flac" -> "audio/flac"
+                "mp3" -> "audio/mpeg"; "opus", "ogg" -> "audio/ogg"; "wav" -> "audio/wav"
                 "webm" -> "video/webm"; "mkv" -> "video/x-matroska"; "ts" -> "video/mp2t"; "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"
                 else -> "video/mp4"
             }
@@ -179,7 +181,7 @@ internal class LibraryRepositoryImpl(
         dao.insert(task.asEntity())
 
     companion object {
-        private val MEDIA_EXT = setOf("mp4", "m4a", "mp3", "webm", "mkv", "mov", "3gp", "aac", "opus", "ogg", "wav", "ts", "jpg", "jpeg", "png")
+        private val MEDIA_EXT = setOf("mp4", "m4a", "mp3", "webm", "mkv", "mov", "3gp", "aac", "flac", "opus", "ogg", "wav", "ts", "jpg", "jpeg", "png")
         const val TRASH_DAYS = 30L
     }
 }

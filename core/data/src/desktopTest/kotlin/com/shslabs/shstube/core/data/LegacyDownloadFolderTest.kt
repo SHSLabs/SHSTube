@@ -58,6 +58,23 @@ class LegacyDownloadFolderTest {
     }
 
     @Test
+    fun scannedSongsKeepTheirExactPathAndSkipUnfinishedConversions() = runBlocking {
+        val folder = temporary.newFolder("SHSTube")
+        val song = file(folder, "গান #1 + 50% (FLAC).flac", "audio")
+        file(folder, "track.encoding.mp3", "partial")
+        file(folder, "empty.mp4", "")
+        file(folder, "clip.video.mp4", "partial")
+        val fixture = Fixture()
+        assertEquals(1, fixture.library().importFolder(folder.absolutePath))
+        val row = fixture.inserted.single()
+        assertEquals(song, File(java.net.URI(row.url)))
+        assertEquals(song.absolutePath, row.filePath)
+        assertEquals("audio/flac", row.mimeType)
+        assertEquals(com.shslabs.shstube.core.model.ContentType.AUDIO, row.type)
+        assertEquals(com.shslabs.shstube.core.model.DownloadStatus.COMPLETED, row.status)
+    }
+
+    @Test
     fun existingDatabasePathsAreNotReplacedOrDuplicated() = runBlocking {
         val parent = temporary.newFolder("known")
         val known = file(parent, "QuickTube/known.jpg", "known")
