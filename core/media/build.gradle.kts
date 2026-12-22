@@ -5,7 +5,10 @@ plugins {
     alias(libs.plugins.shstube.android.library)
 }
 
+android.testOptions.unitTests.isIncludeAndroidResources = true
+
 dependencies {
+    testImplementation("org.robolectric:robolectric:4.18.1")
     api(projects.core.model)
     implementation(projects.core.common)
     implementation(projects.core.data)

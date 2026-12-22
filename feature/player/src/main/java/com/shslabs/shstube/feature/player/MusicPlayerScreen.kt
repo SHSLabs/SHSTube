@@ -37,8 +37,10 @@ fun MusicPlayerScreen(onBack: () -> Unit) {
     val space = MaterialTheme.spacing
     var saveLegacy by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
-    LaunchedEffect(current == null) { if (current == null) onBack() }
-    if (current == null) return
+    if (current == null) {
+        PlayerScreen(onBack)
+        return
+    }
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(space.lg),
         verticalArrangement = Arrangement.spacedBy(space.md)) {
         item(key = "playback-controls") {

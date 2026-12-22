@@ -27,9 +27,11 @@ kotlin {
         implementation(projects.core.database)
         implementation(libs.androidx.sqlite.bundled)
     }
+    // Android's KMP compiler includes the entire source directory, even with SourceDirectorySet
+    // patterns. Keep desktop-only Room builders apart from tests shared with the Android host.
+    sourceSets.desktopTest.get().kotlin.srcDir("src/jvmTest/kotlin")
     sourceSets.getByName("androidHostTest").apply {
-        kotlin.srcDir("src/desktopTest/kotlin/com/shslabs/shstube/core/data/music")
-        kotlin.include("MusicIdentityTest.kt", "MusicProviderTest.kt", "MusicSchedulerTest.kt", "MusicCacheTest.kt")
+        kotlin.srcDir("src/jvmTest/kotlin")
         resources.srcDir("src/desktopTest/resources")
         dependencies {
             implementation(libs.junit)
