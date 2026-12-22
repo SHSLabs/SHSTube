@@ -76,7 +76,7 @@ private fun MusicLibrary(actions: HomeActions) {
             return@LazyColumn
         }
         if (data.failed) {
-            item { TextButton({ retry++ }) { Text("Could not read saved music · Retry") } }
+            item { TextButton({ retry++ }, shape = MaterialTheme.shapes.medium) { Text("Could not read saved music · Retry") } }
             return@LazyColumn
         }
         item {

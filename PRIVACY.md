@@ -1,19 +1,22 @@
 # Privacy
 
-QuickTube has no accounts and no servers of its own. Your downloads, history, vault and settings stay on your device.
+SHS Tube does not require an account. Your downloads, history, vault, music library, playback queue and settings are stored on your device. Exporting a backup writes a copy of selected data to the location you choose.
 
 ## What the official releases collect
 
-Builds published on the [Releases page](https://github.com/devgalib/QuickTube/releases) include Google Firebase:
+Builds configured with Google Firebase can use:
 
 - **Crashlytics**: crash reports (stack trace, device model, Android version, app version) so we can fix crashes.
 - **Analytics**: anonymous usage counts, for example "a download started" (video or audio, HTTP or HLS) or "a screen was opened".
 
 We **never** send the URLs you visit or download, video titles, search terms, file names or anything you type to analytics or crash reporting. For downloads we count only the site's domain (for example "tiktok.com"), the country and a short reason code when one fails, so we can see which sites need fixing.
 
-You can turn both off at any time in **Settings → Privacy**. Builds made from source without a Firebase configuration collect nothing.
+You can turn both off at any time in **Settings → Privacy**. Builds made from source without a Firebase configuration omit these services.
+
+The app also keeps a local record of the most recent uncaught exception, including the date, Android API level, exception classes and stack frames. It omits exception messages. This file stays in private app storage, excluded from Android backups. View or delete it under **Settings → Data, backup and diagnostics → Crash log**.
 
 ## Network requests
 
-To work, the app talks directly to the sites you use (YouTube, the pages you open in the browser, the media servers they point to)
-and to GitHub to update the yt-dlp engine and to check for new app versions (this request only reveals your IP address to GitHub). These requests go from your device to those services; they are not routed through us.
+The app contacts the sites you use, their media and artwork servers, and GitHub for app and yt-dlp updates. Music discovery sends queries and selected catalog or video IDs to YouTube Music without account credentials or browser cookies. Lyrics are requested when you open them. Playing or downloading a stream may also contact YouTube or a previously saved recording's provider.
+
+Browser filtering downloads public rule lists from EasyList and uBlock Origin's GitHub repository. Requests are matched on your device. Site exceptions and custom rules are stored locally. Background playback can pass supported media from regular browser tabs to the app player. Private tabs are excluded from this handoff.

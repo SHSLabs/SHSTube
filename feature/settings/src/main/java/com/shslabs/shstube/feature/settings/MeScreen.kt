@@ -79,6 +79,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import org.koin.compose.koinInject
 
 private data class ContactLink(val label: String, val value: String, val uri: String)
@@ -250,9 +251,15 @@ private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlayl
     var failed by remember { mutableStateOf(false) }
     var retry by remember { mutableStateOf(0) }
     val stats by remember(library, saved, music, retry) {
-        combine(library.downloads, saved.saved, music.favorites, music.recentPlays) { tasks, videos, favorites, plays ->
-            val files = tasks.filter { it.status == DownloadStatus.COMPLETED && !it.inVault && it.deletedAt == 0L }
-            LibraryStats(files.size, files.sumOf { maxOf(it.totalBytes, it.downloadedBytes, 0L) }, videos.size,
+        // A progress update for an unfinished transfer should not rescan all the completed files.
+        val sizes = library.downloads.map { tasks ->
+            tasks.filter { it.status == DownloadStatus.COMPLETED && !it.inVault && it.deletedAt == 0L }
+                .map { it.filePath }.distinct()
+        }.distinctUntilChanged().map { paths ->
+            paths.mapNotNull { path -> java.io.File(path).takeIf { it.isFile && it.canRead() }?.length() }
+        }.flowOn(kotlinx.coroutines.Dispatchers.IO)
+        combine(sizes, saved.saved, music.favorites, music.recentPlays) { files, videos, favorites, plays ->
+            LibraryStats(files.size, files.sum(), videos.size,
                 favorites.size, plays.sumOf { it.listenedMs.coerceAtLeast(0) })
         }.distinctUntilChanged().flowOn(kotlinx.coroutines.Dispatchers.Default).catch { failed = true }
     }.collectAsStateWithLifecycle(initialValue = null)
@@ -280,7 +287,7 @@ private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlayl
             enter = expandVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing)),
             exit = shrinkVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing))) {
             Column {
-                if (failed) androidx.compose.material3.TextButton({ failed = false; retry++ }) { Text("Retry library totals") }
+                if (failed) androidx.compose.material3.TextButton({ failed = false; retry++ }, shape = MaterialTheme.shapes.medium) { Text("Retry library totals") }
                 val totals = stats
                 MeDivider()
                 MeActionRow("Downloads", totals?.let { "Completed: ${it.files}" } ?: "On this device", QtIcons.Download, "Open downloads", onDownloads)

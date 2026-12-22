@@ -14,8 +14,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -67,8 +65,8 @@ fun SettingsScreen(actions: SettingsActions) {
     crash?.let { detail ->
         AlertDialog(onDismissRequest = { crash = null }, title = { Text("Last crash") },
             text = { Text(detail, Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { crash = null }) { Text("Close") } },
-            dismissButton = { TextButton(onClick = {
+            confirmButton = { TextButton(onClick = { crash = null }, shape = MaterialTheme.shapes.medium) { Text("Close") } },
+            dismissButton = { TextButton(shape = MaterialTheme.shapes.medium, onClick = {
                 backupScope.launch {
                     crash = if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { !log.exists() || log.delete() }) null else "Could not delete log"
                 }
