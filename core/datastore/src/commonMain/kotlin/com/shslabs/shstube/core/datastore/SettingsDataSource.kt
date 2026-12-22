@@ -58,6 +58,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         val autoSubtitles = booleanPreferencesKey("auto_subtitles")
         val saveSubtitles = booleanPreferencesKey("save_subtitles")
         val subtitleLanguages = stringPreferencesKey("subtitle_languages")
+        val embedSubtitles = booleanPreferencesKey("embed_subtitles")
         val musicDataSaver = booleanPreferencesKey("music_data_saver")
         val musicLyrics = booleanPreferencesKey("music_lyrics")
         val defaultQuality = stringPreferencesKey("default_quality")
@@ -113,6 +114,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
             p[K.autoSubtitles] = s.autoSubtitles
             p[K.saveSubtitles] = s.saveSubtitles
             p[K.subtitleLanguages] = s.subtitleLanguages.take(256)
+            p[K.embedSubtitles] = s.embedSubtitles
             p[K.musicDataSaver] = s.musicDataSaver
             p[K.musicLyrics] = s.musicLyrics
             p[K.defaultQuality] = s.defaultQuality
@@ -172,6 +174,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         autoSubtitles = p[K.autoSubtitles] ?: true,
         saveSubtitles = p[K.saveSubtitles] ?: true,
         subtitleLanguages = p[K.subtitleLanguages].orEmpty(),
+        embedSubtitles = p[K.embedSubtitles] ?: false,
         musicDataSaver = p[K.musicDataSaver] ?: false,
         musicLyrics = p[K.musicLyrics] ?: true,
         defaultQuality = p[K.defaultQuality] ?: "ASK",

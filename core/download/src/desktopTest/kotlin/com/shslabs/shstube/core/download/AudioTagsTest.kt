@@ -17,6 +17,34 @@ class AudioTagsTest {
 
     private fun Int.bytes() = ByteBuffer.allocate(4).putInt(this).array()
 
+    @Test
+    fun subtitlesPreserveOriginalChunkPositionsAndSidecars() {
+        val mvhd = box("mvhd", ByteBuffer.allocate(100).putInt(12, 1000).putInt(96, 2).array())
+        val trak = box("trak", box("tkhd", ByteBuffer.allocate(84).putInt(12, 1).array()))
+        val moov = box("moov", mvhd + trak)
+        val mdat = box("mdat", "SAMPLES".toByteArray())
+        val video = tmp.newFile("clip.mp4").apply { writeBytes(moov + mdat) }
+        val tracks = listOf("en" to "Hello", "bn" to "বাংলা").map { (lang, word) ->
+            lang to tmp.newFile("clip.$lang.srt").apply { writeText("1\n00:00:01,100 --> 00:00:01,800\n$word\n\n") }
+        }
+        assertTrue(Mp4Subtitles.embed(video, tracks))
+        val bytes = video.readBytes()
+        assertArrayEquals(mdat, bytes.copyOfRange(moov.size, moov.size + mdat.size))
+        assertEquals(2, Regex("tx3g").findAll(String(bytes, Charsets.ISO_8859_1)).count())
+        assertTrue(find(bytes, "বাংলা", Charsets.UTF_8) > 0)
+        assertTrue(tracks.all { it.second.length() > 0 })
+    }
+
+    @Test
+    fun fragmentedVideoIsLeftIntact() {
+        val original = box("moof", ByteArray(20)) + box("mdat", ByteArray(16))
+        val video = tmp.newFile("frag.mp4").apply { writeBytes(original) }
+        val srt = tmp.newFile("frag.en.srt").apply { writeText("1\n00:00:00,000 --> 00:00:01,000\nTest\n\n") }
+        assertTrue(!Mp4Subtitles.embed(video, listOf("en" to srt)))
+        assertArrayEquals(original, video.readBytes())
+        assertEquals(2, tmp.root.listFiles()!!.size)
+    }
+
     /** ftyp, moov (one track whose only chunk starts at [chunk]), mdat with [payload]. */
     private fun mp4(payload: ByteArray, chunkAt: (Int) -> Int): ByteArray {
         val ftyp = box("ftyp", "M4A ".toByteArray() + 0.bytes())

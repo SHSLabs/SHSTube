@@ -95,9 +95,9 @@ internal object AudioTags {
 
     // ---- MP4/M4A: moov/udta/meta/ilst ----
 
-    private class Box(val type: String, val offset: Long, val size: Long, val header: Int)
+    internal class Box(val type: String, val offset: Long, val size: Long, val header: Int)
 
-    private fun topLevel(raf: RandomAccessFile): List<Box> {
+    internal fun topLevel(raf: RandomAccessFile): List<Box> {
         val boxes = mutableListOf<Box>()
         var at = 0L
         val len = raf.length()
@@ -108,7 +108,8 @@ internal object AudioTags {
             var header = 8
             if (size == 1L) { size = raf.readLong(); header = 16 }
             if (size == 0L) size = len - at
-            if (size < header || at + size > len) break
+            if (size < header || size > len - at) break
+            require(boxes.size < 100_000)
             boxes += Box(type, at, size, header)
             at += size
         }

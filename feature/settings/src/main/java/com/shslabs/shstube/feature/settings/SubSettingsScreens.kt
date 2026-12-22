@@ -71,6 +71,12 @@ fun DownloadSettingsScreen(onBack: () -> Unit) {
                     vm.update { it.copy(saveSubtitles = v) }
                 }
                 NavRow(QtIcons.ClosedCaption, "Preferred languages", s.subtitleLanguages.ifBlank { "Automatic" }) { dialog = "languages" }
+                if (s.saveSubtitles) {
+                    RowDivider()
+                    SwitchRow("Embed MP4 subtitles", "Add selectable text tracks when supported. Keeps the SRT files and needs space for a temporary video copy.", s.embedSubtitles, QtIcons.Subtitles) { v ->
+                        vm.update { it.copy(embedSubtitles = v) }
+                    }
+                }
             }
             GroupLabel("Network")
             SettingsGroup {
@@ -256,7 +262,8 @@ fun AboutScreen(onBack: () -> Unit) {
             )
             Text("Open-source software", style = MaterialTheme.typography.titleSmall)
             Text(
-                "NewPipe Extractor (GPLv3) · AndroidX Media3, Room, Navigation, DataStore (Apache 2.0) · Koin (Apache 2.0) · " +
+                "NewPipe Extractor and InnerTubeX (GPLv3) · adblock-rust (MPL 2.0) · Ktor (Apache 2.0) · " +
+                    "AndroidX Media3, Room, Navigation, DataStore (Apache 2.0) · Koin (Apache 2.0) · " +
                     "Coil (Apache 2.0) · OkHttp (Apache 2.0) · Kotlin Coroutines & Serialization (Apache 2.0)",
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth(),
