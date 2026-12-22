@@ -12,8 +12,9 @@ class MusicPresentationTest {
         assertTrue(runCatching { MusicKey.decode("not-a-provider") }.isFailure)
     }
 
-    @Test fun availabilityNeverPromisesB2Playback() {
-        assertTrue(MusicPlayable.AVAILABLE.displayName.contains("not playable in this update"))
+    @Test fun availabilityDistinguishesPlaybackChecksFromMetadataOnly() {
+        assertTrue(MusicPlayable.AVAILABLE.displayName.contains("checked on play"))
+        assertEquals("YouTube Music", MusicSource.YOUTUBE.detailName)
         assertTrue(MusicPlayable.METADATA_ONLY.displayName.contains("metadata only"))
         assertNotEquals(MusicPlayable.UNKNOWN.displayName, MusicPlayable.METADATA_ONLY.displayName)
     }

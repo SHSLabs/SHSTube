@@ -35,9 +35,10 @@ import org.koin.compose.koinInject
 internal fun MusicHome(actions: HomeActions) {
     var library by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        LazyRow(contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.lg)) {
-            item { TextButton({ library = false }, enabled = library, shape = MaterialTheme.shapes.medium) { Text("Discover") } }
-            item { TextButton({ library = true }, enabled = !library, shape = MaterialTheme.shapes.medium) { Text("Library") } }
+        LazyRow(contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.lg),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
+            item { FilterChip(!library, { library = false }, label = { Text("Discover") }, shape = MaterialTheme.shapes.medium) }
+            item { FilterChip(library, { library = true }, label = { Text("Library") }, shape = MaterialTheme.shapes.medium) }
             item { TextButton(actions.openLibrary, shape = MaterialTheme.shapes.medium) { Text("Downloads") } }
         }
         if (library) MusicLibrary(actions) else DiscoverMusic(actions)

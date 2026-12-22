@@ -62,7 +62,8 @@ val LightColors = lightColorScheme(
     surfaceContainer = Palette.Stone100,
     surfaceContainerHigh = Palette.Stone200,
     surfaceContainerHighest = Palette.Stone300,
-    error = Palette.Red600,
+    // Errors also appear as body text on the stone container surfaces.
+    error = Palette.Red950,
     onError = Palette.White,
     errorContainer = Palette.Red100,
     onErrorContainer = Palette.Red950,

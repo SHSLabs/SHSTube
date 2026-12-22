@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,11 +90,11 @@ internal fun DiscoverMusic(actions: HomeActions) {
             query = text
             target = if (text.isBlank()) destinations.first() else CatalogLink("Search", "Search", text.trim())
         }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search YouTube Music") })
-        LazyRow {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
             if (target !in destinations) item { TextButton(::back, shape = MaterialTheme.shapes.medium) { Text("Back") } }
             items(destinations) { link ->
-                TextButton({ history.clear(); query = ""; target = link }, enabled = link != target,
-                    shape = MaterialTheme.shapes.medium) { Text(link.title) }
+                FilterChip(link == target, { history.clear(); query = ""; target = link },
+                    label = { Text(link.title) }, shape = MaterialTheme.shapes.medium)
             }
         }
         LazyColumn(state = scroll, contentPadding = PaddingValues(bottom = LocalBottomBarHeight.current + space.xxl),
@@ -124,8 +125,10 @@ internal fun DiscoverMusic(actions: HomeActions) {
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (track != null) {
-                                TextButton({ open(CatalogLink("Radio", "Radio", link.id)) }, shape = MaterialTheme.shapes.medium) { Text("Radio") }
-                                TextButton({ downloads.openSong(track) }, shape = MaterialTheme.shapes.medium) { Text("Download") }
+                                TextButton({ open(CatalogLink("Radio", "Radio", link.id)) }, shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.semantics { contentDescription = "Radio for ${track.title}" }) { Text("Radio") }
+                                TextButton({ downloads.openSong(track) }, shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.semantics { contentDescription = "Download ${track.title}" }) { Text("Download") }
                                 TextButton({
                                     scope.launch {
                                         try {
@@ -134,7 +137,8 @@ internal fun DiscoverMusic(actions: HomeActions) {
                                         } catch (cancelled: CancellationException) { throw cancelled }
                                         catch (_: Exception) { error = "Could not open song details" }
                                     }
-                                }, shape = MaterialTheme.shapes.medium) { Text("Song options") }
+                                }, shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.semantics { contentDescription = "Song options for ${track.title}" }) { Text("Song options") }
                             }
                         }
                     }

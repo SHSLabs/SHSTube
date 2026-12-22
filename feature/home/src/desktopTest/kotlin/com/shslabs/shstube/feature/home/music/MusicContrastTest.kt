@@ -14,9 +14,10 @@ import kotlin.math.pow
 class MusicContrastTest {
     @Test fun musicTextAndOutlinesMeetContrastInEveryTheme() {
         listOf("light" to LightColors, "dark" to DarkColors, "amoled" to AmoledColors).forEach { (name, colors) ->
-            listOf(colors.background, colors.surface, colors.surfaceContainerLow).forEach { background ->
+            listOf(colors.background, colors.surface, colors.surfaceContainerLow, colors.surfaceContainer,
+                colors.surfaceContainerHigh, colors.surfaceContainerHighest).forEach { background ->
                 listOf(colors.onSurface, colors.onSurfaceVariant, colors.primary, colors.error).forEach { foreground ->
-                    assertTrue("$name text contrast: ${contrast(foreground, background)}", contrast(foreground, background) >= 4.5)
+                    assertTrue("$name $foreground on $background: ${contrast(foreground, background)}", contrast(foreground, background) >= 4.5)
                 }
                 assertTrue("$name outline contrast", contrast(colors.outline, background) >= 3.0)
             }

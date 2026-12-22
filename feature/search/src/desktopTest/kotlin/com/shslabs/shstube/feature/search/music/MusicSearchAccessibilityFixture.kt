@@ -36,7 +36,7 @@ internal fun MusicSearchAccessibilityFixture(case: MusicSearchAccessibilityCase)
                     MusicSearchResultCard("Source-provided long recording title with multiple words", MusicSource.ARCHIVE, "Concert recording", null, "Provider-supplied creator", {})
                     MusicSearchResultCard("Source-provided metadata title", MusicSource.MUSICBRAINZ, "Metadata only · no audio supplied", null, "Provider-supplied credit", {})
                     Text("Offline or provider unavailable · showing cached metadata", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Playback and downloads are coming in the next update.", style = MaterialTheme.typography.bodySmall)
+                    Text("Open a track to check playback and download options.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
