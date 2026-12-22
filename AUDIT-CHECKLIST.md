@@ -63,7 +63,7 @@ Discovery dependency D: Home → Music → DiscoverMusic → TubeCatalog.page us
 |Albums|BROKEN|I D → albumPage songs + sections → moreItems; same null issue.|
 |Online playlists|BROKEN|I D → playlistPage items → moreItems; same null issue.|
 |Radio|BROKEN|I song Radio → watchQueue RDAMVM + moreQueue; needs D.|
-|Related|MISSING|I watch queue provides related browse endpoint; TubeCatalog only uses queue items. Add real related navigation.|
+|Related|BROKEN|I previously missing; song → Related → watchQueue.relatedBrowseId → browsePage and continuation. Needs live ID and endpoint check.|
 |Live search|BROKEN|I/M query → 350 ms → searchPage, moreSearchResults. D can leave no results. Add independent search fallback.|
 |Lyrics|BROKEN|I expanded player → lyricsForVideo → next/lyrics browse; needs A and provider coverage.|
 |HQ audio|BROKEN|N/Y A → highest positive bitrate unless saver. Header loss and details failures affect A.|
@@ -175,6 +175,8 @@ G dependency: paste → DownloadSheet/LinkResolver → InstagramFetcher.read onl
 |Crash logs|BROKEN|L Crash log → read/delete last-crash.txt; needs real uncaught trace.|
 
 ## Repair evidence (device verdicts still open)
+
+* I/M: Discover bounds initial InnerTubeX requests, falls back on home/search misses to NewPipe then public YouTube results with canonical song IDs and the same queue/download actions. Album, playlist and artist lookup failures now offer retry. Local Quick picks ranks recent listening time and favorites when no service picks exist. Android yt-dlp no longer waits 45 seconds for an engine update then repeats extraction on an unchanged failure.
 
 * S/M: PlayerController.play marks pending before connecting; PlayerScreen displays progress or the rejected request; AppNavHost surfaces connection errors even without a current item. PlaybackService defers unrelated audio dependencies, sets the delegate icon and keeps split audio/captions with scoped headers. Optional application coroutines no longer take down the process on an uncaught failure. This does not identify the original crash.
 * Downloads → Listen and open now share validation and only navigate after play dispatch. DownloadTask.toPlayItem supplies the exact local URI even for tracks linked to a catalog. Selected audio reads embedded tags and FileThumb tries embedded cover art on IO.

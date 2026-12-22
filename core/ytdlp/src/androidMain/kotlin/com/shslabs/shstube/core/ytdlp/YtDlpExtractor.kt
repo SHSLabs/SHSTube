@@ -148,7 +148,8 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
             val updating = proactiveUpdate ?: updateLock.withLock { inFlight?.takeIf { it.isActive } }
             if (updating == null && System.currentTimeMillis() - prefs.getLong(KEY_CHECKED, 0) < RETRY_UPDATE_AFTER_MS) return@run null
             Log.i(TAG, "Retrying with the latest yt-dlp")
-            withTimeoutOrNull(FIRST_UPDATE_WAIT_MS) { if (updating != null) updating.await() else update() }
+            val updated = withTimeoutOrNull(FIRST_UPDATE_WAIT_MS) { if (updating != null) updating.await() else update() }
+            if (updated == null) return@run null
             extractOnce(url, headers)
         }
     }
@@ -166,7 +167,7 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
             headers["Cookie"]?.let { addOption("--add-header", "Cookie:$it") }
         }
         val out = runCatching { YoutubeDL.getInstance().execute(req).out }
-            .onFailure { Log.w(TAG, "yt-dlp failed for $url: ${it.message?.takeLast(600)}") }
+            .onFailure { Log.w(TAG, "yt-dlp extraction failed: ${it.javaClass.simpleName}") }
             .getOrNull() ?: return null
         val root = runCatching { json.parseToJsonElement(out).jsonObject }.getOrNull() ?: return null
         return YtDlpFormats.fromRoot(root, url)
@@ -178,7 +179,7 @@ class YtDlpExtractor(private val context: Context) : UniversalExtractor {
         private const val BUNDLED_VERSION = "2026.12.06"
         private const val KEY_BUNDLED = "bundled_version"
         private const val KEY_CHECKED = "checked_at"
-        private const val FIRST_UPDATE_WAIT_MS = 45_000L
+        private const val FIRST_UPDATE_WAIT_MS = 3_000L
         private const val RETRY_UPDATE_AFTER_MS = 60 * 60 * 1000L
         private const val RELEASE_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
     }

@@ -62,10 +62,7 @@ internal fun DiscoverMusic(actions: HomeActions) {
             if (target.kind == "Search") delay(350)
             val page = catalog.page(target)
             next = page.next
-            val results = page.shelves
-            val picks = results.flatMap { it.links }.filter { it.track != null }.distinctBy { it.id }.take(12)
-            shelves = if (target.kind == "Home" && picks.isNotEmpty() && results.none { it.title.equals("Quick picks", true) })
-                listOf(CatalogShelf("Quick picks", picks)) + results else results
+            shelves = page.shelves
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { error = "Could not load YouTube Music" }
         loading = false
@@ -127,6 +124,8 @@ internal fun DiscoverMusic(actions: HomeActions) {
                             if (track != null) {
                                 TextButton({ open(CatalogLink("Radio", "Radio", link.id)) }, shape = MaterialTheme.shapes.medium,
                                     modifier = Modifier.semantics { contentDescription = "Radio for ${track.title}" }) { Text("Radio") }
+                                TextButton({ open(CatalogLink("Related", "Related", link.id)) }, shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.semantics { contentDescription = "Related to ${track.title}" }) { Text("Related") }
                                 TextButton({ downloads.openSong(track) }, shape = MaterialTheme.shapes.medium,
                                     modifier = Modifier.semantics { contentDescription = "Download ${track.title}" }) { Text("Download") }
                                 TextButton({

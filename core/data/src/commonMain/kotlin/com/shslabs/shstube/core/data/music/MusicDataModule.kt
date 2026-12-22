@@ -7,7 +7,15 @@ import org.koin.dsl.module
 
 /** Reuses the plain transport, never a session/browser client. All provider schedulers are process singletons. */
 internal val musicDataModule = module {
-    single { TubeCatalog(get()) }
+    single {
+        val media = get<com.shslabs.shstube.core.data.MediaRepository>()
+        TubeCatalog(get(), fallbackSearch = { query ->
+            val videos = try { media.search(query, com.shslabs.shstube.core.model.SearchFilter.VIDEOS).items }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { emptyList() }
+            videos.ifEmpty { PublicVideoSearch.search(query) }
+        })
+    }
     single<MusicClock> { systemMusicClock }
     single { ProviderRequestScheduler(get()) }
     single { MusicMediaHttp(get()) }

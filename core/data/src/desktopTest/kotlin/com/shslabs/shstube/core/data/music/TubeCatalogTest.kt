@@ -15,6 +15,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TubeCatalogTest {
+    @Test fun publicSearchAndEmptyMusicResponseRetainPlayableIds() = runBlocking {
+        val html = System.getenv("SHSTUBE_YT_SEARCH_HTML")?.let { java.io.File(it).readText() }
+            ?: """<script>var ytInitialData = {"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"example_123","title":{"runs":[{"text":"Song"}]},"lengthText":{"simpleText":"3:02"}}}]}}]}}}}};</script>"""
+        val cards = PublicVideoSearch.parse(html)
+        assertTrue(cards.isNotEmpty())
+        val transport = HttpClient(OkHttp) { engine { addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("Content-Type", "application/json").body("{}".toResponseBody()).build()
+        } } }
+        val db = Room.inMemoryDatabaseBuilder<SHSTubeDatabase>().setDriver(BundledSQLiteDriver()).build()
+        val inner = InnerTube(transport)
+        try {
+            val catalog = TubeCatalog(db.musicDao(), { cards }) { inner }
+            val songs = catalog.page(CatalogLink("Home", "Home")).shelves.single().links.map { checkNotNull(it.track) }
+            assertEquals(cards.map { it.url }, songs.map { it.sourcePage })
+            assertTrue(songs.all { musicPlaybackUnavailable(it) == null })
+            catalog.saveQueueMetadata(songs)
+            assertEquals(songs.size, db.musicDao().tracks().size)
+        } finally { inner.close(); transport.close(); db.close() }
+    }
+
     @Test fun anonymousSearchRadioAndLyricsUseTheSameSongIdentity() = runBlocking {
         val id = "example_123"
         val song = """{"videoId":"$id","title":{"runs":[{"text":"Example"}]},
