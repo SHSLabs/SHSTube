@@ -23,6 +23,13 @@ internal fun BrowserPreferences() {
     }
     LaunchedEffect(repo) { change { repo.refreshIfDue() } }
     SettingsGroup {
+        SwitchRow("Block ads and trackers", "Apply network rules in the browser. Reload open pages after changing filters.", state.options.enabled, QtIcons.Shield) { enabled ->
+            change {
+                repo.configure { it.copy(enabled = enabled) }
+                if (enabled) repo.refreshIfDue()
+            }
+        }
+        RowDivider()
         val status = when {
             state.loading -> "Reading filters…"
             state.updating -> "Updating filters…"
@@ -34,11 +41,11 @@ internal fun BrowserPreferences() {
         }
         RowDivider()
         SwitchRow("YouTube ad filtering", "Applies when mobile YouTube reloads", state.options.youtube, QtIcons.PlayCircle) {
-            enabled -> change { repo.configure(repo.state.value.options.copy(youtube = enabled)) }
+            enabled -> change { repo.configure { it.copy(youtube = enabled) } }
         }
         RowDivider()
         SwitchRow("Browser background playback", "Continue supported media in the app player", state.options.background, QtIcons.PlayCircle) {
-            enabled -> change { repo.configure(repo.state.value.options.copy(background = enabled)) }
+            enabled -> change { repo.configure { it.copy(background = enabled) } }
         }
         RowDivider()
         NavRow(QtIcons.Public, "Custom network filters", "One Adblock Plus network rule per line") { custom = state.options.custom }
@@ -51,7 +58,7 @@ internal fun BrowserPreferences() {
     custom?.let { draft ->
         AlertDialog(onDismissRequest = { custom = null }, title = { Text("Custom network filters") },
             text = { OutlinedTextField(draft, { custom = it.take(32768) }, maxLines = 8, label = { Text("Network rules") }) },
-            confirmButton = { TextButton({ change { repo.configure(repo.state.value.options.copy(custom = draft)); custom = null } }) { Text("Save") } },
-            dismissButton = { TextButton({ custom = null }) { Text("Cancel") } })
+            confirmButton = { TextButton({ change { repo.configure { it.copy(custom = draft) }; custom = null } }, shape = MaterialTheme.shapes.medium) { Text("Save") } },
+            dismissButton = { TextButton({ custom = null }, shape = MaterialTheme.shapes.medium) { Text("Cancel") } })
     }
 }

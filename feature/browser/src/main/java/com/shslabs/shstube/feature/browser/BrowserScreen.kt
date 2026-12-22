@@ -768,6 +768,7 @@ internal fun BrowserPage(
                 Text(if (ui.url.startsWith("https://")) "Connection uses HTTPS" else "This page does not use HTTPS",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = MaterialTheme.spacing.sm))
                 val status = when {
+                    !adBlock.options.enabled -> "Ad blocking is off in Settings"
                     adBlock.loading -> "Loading filter lists…"
                     adBlock.updating -> "Updating filter lists…"
                     adBlock.updateFailed && adBlock.ruleCount > 0 -> "Using saved filter lists"
@@ -777,7 +778,7 @@ internal fun BrowserPage(
                 Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Block ads and trackers", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Checkbox(adBlockEnabled, enabled = privateProfileName == null && canAllowSite && !savingSiteAllowance, onCheckedChange = {
+                    Checkbox(adBlockEnabled, enabled = adBlock.options.enabled && privateProfileName == null && canAllowSite && !savingSiteAllowance, onCheckedChange = {
                         val siteUrl = ui.url
                         val view = webView
                         savingSiteAllowance = true

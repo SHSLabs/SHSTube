@@ -32,6 +32,7 @@ internal class CachedBrowserAdBlockRepository(
     private val compileFilter: (List<String>) -> NetworkFilter = { BrowserFilterEngine.parse(it) },
 ) : BrowserAdBlockRepository {
     private val mutex = Mutex()
+    private val optionsMutex = Mutex()
     private val allowMutex = Mutex()
     private val _state = MutableStateFlow(BrowserAdBlockState(options = store.options, allowedHosts = store.allowedHosts, lastUpdated = store.lastUpdated.takeIf { it > 0 }))
     override val state = _state.asStateFlow()
@@ -39,14 +40,17 @@ internal class CachedBrowserAdBlockRepository(
     private var loaded = false
     private val copies = mutableMapOf<String, BrowserFilterCopy>()
 
-    override suspend fun configure(options: BrowserOptions) = withContext(Dispatchers.IO) {
-        mutex.withLock {
+    override suspend fun configure(change: (BrowserOptions) -> BrowserOptions) = withContext(Dispatchers.IO) {
+        // A slow list refresh must not delay switches or cause one change to replace another.
+        val recompile = optionsMutex.withLock {
+            val options = change(state.value.options)
             require(options.custom.length <= 32768)
             val changed = state.value.options.custom != options.custom
             store.options = options
             _state.update { it.copy(options = options) }
-            if (changed) publish()
+            changed
         }
+        if (recompile) mutex.withLock { publish() }
     }
 
     override suspend fun refreshIfDue(force: Boolean) = withContext(Dispatchers.IO) {
@@ -63,6 +67,7 @@ internal class CachedBrowserAdBlockRepository(
                 loaded = true
             }
             val time = now()
+            if (!force && !state.value.options.enabled) return@withLock
             // Persist attempts, not only successes: offline launches must not retry more than daily.
             val checked = store.lastChecked
             if (!force && checked > 0 && (time < checked || time - checked < UPDATE_INTERVAL)) return@withLock

@@ -56,9 +56,10 @@ private class AndroidBrowserFilterStore(context: Context) : BrowserFilterStore {
     private val directory = File(context.filesDir, "browser-filters")
     private val prefs = context.getSharedPreferences("browser-ad-block", Context.MODE_PRIVATE)
     override var options: BrowserOptions
-        get() = BrowserOptions(prefs.getString("custom", "").orEmpty(), prefs.getBoolean("youtube", true), prefs.getBoolean("background", true))
+        get() = BrowserOptions(prefs.getString("custom", "").orEmpty(), prefs.getBoolean("youtube", true),
+            prefs.getBoolean("background", true), prefs.getBoolean("enabled", true))
         set(value) { check(prefs.edit().putString("custom", value.custom).putBoolean("youtube", value.youtube)
-            .putBoolean("background", value.background).commit()) }
+            .putBoolean("background", value.background).putBoolean("enabled", value.enabled).commit()) }
 
     override var lastChecked: Long
         get() = prefs.getLong("checked", 0)

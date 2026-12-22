@@ -7,12 +7,12 @@ import java.net.URI
 interface BrowserAdBlockRepository {
     val state: StateFlow<BrowserAdBlockState>
     suspend fun refreshIfDue(force: Boolean = false)
-    suspend fun configure(options: BrowserOptions)
+    suspend fun configure(change: (BrowserOptions) -> BrowserOptions)
     suspend fun setAllowed(siteUrl: String, allowed: Boolean)
     fun shouldBlock(url: String, pageUrl: String, type: BrowserResourceType, initiatorUrl: String = pageUrl): Boolean
 }
 
-data class BrowserOptions(val custom: String = "", val youtube: Boolean = true, val background: Boolean = true)
+data class BrowserOptions(val custom: String = "", val youtube: Boolean = true, val background: Boolean = true, val enabled: Boolean = true)
 
 data class BrowserAdBlockState(
     val options: BrowserOptions = BrowserOptions(),
@@ -24,7 +24,7 @@ data class BrowserAdBlockState(
     val lastUpdated: Long? = null,
     val native: Boolean = false,
 ) {
-    fun enabledFor(url: String): Boolean = browserHost(url)?.let { it !in allowedHosts } == true
+    fun enabledFor(url: String): Boolean = options.enabled && browserHost(url)?.let { it !in allowedHosts } == true
 }
 
 enum class BrowserResourceType {

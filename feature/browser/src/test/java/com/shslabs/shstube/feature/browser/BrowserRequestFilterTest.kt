@@ -2,6 +2,7 @@ package com.shslabs.shstube.feature.browser
 
 import com.shslabs.shstube.core.data.BrowserAdBlockRepository
 import com.shslabs.shstube.core.data.BrowserAdBlockState
+import com.shslabs.shstube.core.data.BrowserOptions
 import com.shslabs.shstube.core.data.BrowserResourceType
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -107,7 +108,7 @@ class BrowserRequestFilterTest {
         var block = true
         val requests = mutableListOf<Request>()
         override suspend fun refreshIfDue(force: Boolean) = Unit
-        override suspend fun configure(options: com.shslabs.shstube.core.data.BrowserOptions) { state.value = state.value.copy(options = options) }
+        override suspend fun configure(change: (BrowserOptions) -> BrowserOptions) { state.value = state.value.copy(options = change(state.value.options)) }
         override suspend fun setAllowed(siteUrl: String, allowed: Boolean) = Unit
         override fun shouldBlock(url: String, pageUrl: String, type: BrowserResourceType, initiatorUrl: String): Boolean {
             requests += Request(url, pageUrl, type, initiatorUrl)
