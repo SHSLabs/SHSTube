@@ -390,7 +390,13 @@ fun AppNavHost(nav: NavHostController) {
                 enterTransition = QtTransitions.tabEnter, exitTransition = QtTransitions.tabExit,
                 popEnterTransition = QtTransitions.tabEnter, popExitTransition = QtTransitions.tabExit,
             ) {
-                MeScreen()
+                MeScreen(
+                    onDownloads = { nav.navigate(LibraryRoute) { launchSingleTop = true } },
+                    onSaved = { nav.navigate(SavedVideosRoute) },
+                    onPlaylists = { nav.navigate(LocalPlaylistsRoute(true)) },
+                    onHistory = { nav.navigate(com.shslabs.shstube.core.navigation.WatchHistoryRoute) },
+                    onSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } },
+                )
             }
             composable<DownloadSettingsRoute> { DownloadSettingsScreen(nav::popBackStack) }
             composable<PlayerSettingsRoute> { PlayerSettingsScreen(nav::popBackStack) }

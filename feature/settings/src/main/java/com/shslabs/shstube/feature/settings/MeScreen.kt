@@ -4,6 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -35,11 +40,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -49,7 +59,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shslabs.shstube.core.common.Format
+import com.shslabs.shstube.core.data.LibraryRepository
+import com.shslabs.shstube.core.data.SavedVideosRepository
+import com.shslabs.shstube.core.data.music.MusicLibraryRepository
+import com.shslabs.shstube.core.designsystem.MotionTokens
+import com.shslabs.shstube.core.model.DownloadStatus
 import com.shslabs.shstube.core.designsystem.LocalBottomBarHeight
 import com.shslabs.shstube.core.designsystem.MonoTextStyle
 import com.shslabs.shstube.core.designsystem.QtDepth
@@ -57,6 +75,11 @@ import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.ui.readableWidth
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import org.koin.compose.koinInject
 
 private data class ContactLink(val label: String, val value: String, val uri: String)
 
@@ -79,7 +102,7 @@ private val paymentDetails = listOf(
 )
 
 @Composable
-fun MeScreen() {
+fun MeScreen(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Unit, onHistory: () -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
     val spacing = MaterialTheme.spacing
     val bottomBarHeight = LocalBottomBarHeight.current
@@ -139,8 +162,13 @@ fun MeScreen() {
             verticalArrangement = Arrangement.spacedBy(spacing.lg),
         ) {
             item {
-                Text("Me", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Me", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f).semantics { heading() })
+                    androidx.compose.material3.IconButton(onSettings) { Icon(QtIcons.Settings, "Open settings") }
+                }
             }
+            item { LibrarySummary(onDownloads, onSaved, onPlaylists, onHistory) }
+            item { MeSectionHeading("Developer") }
             item {
                 MeCard {
                     Column(
@@ -204,6 +232,67 @@ fun MeScreen() {
                             copy(details)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+private data class LibraryStats(val files: Int, val bytes: Long, val saved: Int, val favorites: Int, val listenedMs: Long)
+
+@Composable
+private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Unit, onHistory: () -> Unit) {
+    val library = koinInject<LibraryRepository>()
+    val saved = koinInject<SavedVideosRepository>()
+    val music = koinInject<MusicLibraryRepository>()
+    val spacing = MaterialTheme.spacing
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(0) }
+    val stats by remember(library, saved, music, retry) {
+        combine(library.downloads, saved.saved, music.favorites, music.recentPlays) { tasks, videos, favorites, plays ->
+            val files = tasks.filter { it.status == DownloadStatus.COMPLETED && !it.inVault && it.deletedAt == 0L }
+            LibraryStats(files.size, files.sumOf { maxOf(it.totalBytes, it.downloadedBytes, 0L) }, videos.size,
+                favorites.size, plays.sumOf { it.listenedMs.coerceAtLeast(0) })
+        }.distinctUntilChanged().flowOn(kotlinx.coroutines.Dispatchers.Default).catch { failed = true }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    // Compose observes Android's animator duration scale, including the zero-motion setting.
+    val rotation by animateFloatAsState(if (expanded) 180f else 0f,
+        tween(MotionTokens.Short2, easing = MotionTokens.Easing), label = "Library details")
+    MeCard {
+        Row(Modifier.fillMaxWidth().sizeIn(minHeight = spacing.xxxxxl)
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse library" else "Expand library") { expanded = !expanded }
+            .padding(spacing.lg), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.md)) {
+            Icon(QtIcons.LibraryMusic, null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                Text("Your library", style = MaterialTheme.typography.titleLarge)
+                Text(when {
+                    failed -> "Could not load library totals"
+                    stats == null -> "Reading this device…"
+                    else -> "${Format.bytes(stats!!.bytes)} in downloads"
+                }, style = MonoTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(QtIcons.ExpandMore, null, Modifier.rotate(rotation))
+        }
+        AnimatedVisibility(visible = expanded,
+            enter = expandVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing)),
+            exit = shrinkVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing))) {
+            Column {
+                if (failed) androidx.compose.material3.TextButton({ failed = false; retry++ }) { Text("Retry library totals") }
+                val totals = stats
+                MeDivider()
+                MeActionRow("Downloads", totals?.let { "Completed: ${it.files}" } ?: "On this device", QtIcons.Download, "Open downloads", onDownloads)
+                MeDivider()
+                MeActionRow("Watch later", totals?.let { "Saved: ${it.saved}" } ?: "Saved videos", QtIcons.PlayCircle, "Open saved videos", onSaved)
+                MeDivider()
+                MeActionRow("Music playlists", totals?.let { "Favorite songs: ${it.favorites}" } ?: "Saved playlists", QtIcons.MusicNote, "Open music playlists", onPlaylists)
+                MeDivider()
+                MeActionRow("Watch history", "Previously played videos", QtIcons.History, "Open watch history", onHistory)
+                if (totals != null && totals.listenedMs > 0) {
+                    MeDivider()
+                    Text("Music in recent history · ${Format.durationMs(totals.listenedMs)}", Modifier.padding(spacing.lg), style = MonoTextStyle)
                 }
             }
         }

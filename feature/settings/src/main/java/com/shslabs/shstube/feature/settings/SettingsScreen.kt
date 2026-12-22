@@ -60,6 +60,7 @@ fun SettingsScreen(actions: SettingsActions) {
     val updates = org.koin.compose.koinInject<com.shslabs.shstube.core.update.UpdateManager>()
     val updateState by updates.state.collectAsStateWithLifecycle()
     val backup = org.koin.compose.koinInject<com.shslabs.shstube.core.data.BackupManager>()
+    val catalog = org.koin.compose.koinInject<com.shslabs.shstube.core.data.music.TubeCatalog>()
     val backupScope = androidx.compose.runtime.rememberCoroutineScope()
     var crash by remember { mutableStateOf<String?>(null) }
     val log = remember(context) { context.noBackupFilesDir.resolve("last-crash.txt") }
@@ -123,15 +124,43 @@ fun SettingsScreen(actions: SettingsActions) {
                     modifier = Modifier.padding(start = spacing.lg, end = spacing.lg, top = spacing.lg).semantics { heading() },
                 )
             }
-            item { GroupLabel("General") }
+            item { GroupLabel("Downloads and subtitles") }
             item {
                 SettingsGroup {
-                    NavRow(QtIcons.Download, "Download settings", "Path, speed limit, tasks", onClick = actions.downloadSettings)
-                    RowDivider()
+                    NavRow(QtIcons.Download, "Downloads", "Folder, speed, parallel parts and subtitle languages", onClick = actions.downloadSettings)
+                }
+            }
+            item { GroupLabel("Playback and notifications") }
+            item {
+                SettingsGroup {
                     NavRow(QtIcons.PlayCircle, "Player", "Background play, autoplay, gestures, picture-in-picture", onClick = actions.playerSettings)
                     RowDivider()
-                    NavRow(QtIcons.Notifications, "Notification settings", onClick = actions.notificationSettings)
+                    NavRow(QtIcons.Notifications, "Notifications", onClick = actions.notificationSettings)
+                }
+            }
+            item { GroupLabel("Music") }
+            item {
+                SettingsGroup {
+                    SwitchRow("Use less data", if (s.musicDataSaver) "Prefer the lowest available audio bitrate" else "Prefer the highest available audio bitrate",
+                        s.musicDataSaver, QtIcons.MusicNote) { enabled -> vm.update { it.copy(musicDataSaver = enabled) } }
                     RowDivider()
+                    SwitchRow("Lyrics", "Show the lyrics button for YouTube Music songs", s.musicLyrics, QtIcons.Lyrics) { enabled ->
+                        vm.update { it.copy(musicLyrics = enabled) }
+                    }
+                    RowDivider()
+                    NavRow(QtIcons.Storage, "Clear music catalog cache", "Keep downloads, playlists, favorites and listening history") {
+                        backupScope.launch {
+                            val result = try { catalog.clearMetadataCache(); "Music catalog cache cleared" }
+                                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch (_: Exception) { "Could not clear music catalog cache" }
+                            android.widget.Toast.makeText(context, result, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            item { GroupLabel("Appearance and content") }
+            item {
+                SettingsGroup {
                     NavRow(QtIcons.Palette, "Appearance", trailing = when (s.themeMode) {
                         ThemeMode.SYSTEM -> "System"; ThemeMode.LIGHT -> "Light"; ThemeMode.DARK -> "Dark"
                     }, onClick = actions.theme)
@@ -143,7 +172,7 @@ fun SettingsScreen(actions: SettingsActions) {
                     }
                 }
             }
-            item { GroupLabel("Download tools") }
+            item { GroupLabel("Files and recovery") }
             item {
                 SettingsGroup {
                     NavRow(QtIcons.RestoreFromTrash, "Recover deleted files", trailing = if (trash > 0) "$trash" else null, onClick = actions.recycleBin)
@@ -155,12 +184,12 @@ fun SettingsScreen(actions: SettingsActions) {
                     NavRow(QtIcons.Lock, "Vault", "Hide private files behind a PIN", onClick = actions.vault)
                 }
             }
-            item { GroupLabel("Phone clean") }
+            item { GroupLabel("Storage and apps") }
             item {
                 SettingsGroup {
-                    NavRow(QtIcons.CleaningServices, "Storage clean", "Temporary files, cache and leftovers", onClick = actions.storageClean)
+                    NavRow(QtIcons.CleaningServices, "Free up space", "Temporary files and cache", onClick = actions.storageClean)
                     RowDivider()
-                    NavRow(QtIcons.FolderZip, "Large files clean", "Find big videos, music and photos", onClick = actions.largeFiles)
+                    NavRow(QtIcons.FolderZip, "Large files", "Find big videos, music and photos", onClick = actions.largeFiles)
                     RowDivider()
                     NavRow(QtIcons.Apps, "App uninstaller", onClick = actions.appManager)
                 }
@@ -197,7 +226,7 @@ fun SettingsScreen(actions: SettingsActions) {
                     }
                 }
             }
-            item { GroupLabel("Info") }
+            item { GroupLabel("About and updates") }
             item {
                 SettingsGroup {
                     NavRow(QtIcons.Feedback, "Feedback") {
