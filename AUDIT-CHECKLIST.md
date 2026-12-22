@@ -52,8 +52,8 @@ Discovery dependency D: Home → Music → DiscoverMusic → TubeCatalog.page us
 
 |Item|Verdict|Comparison / path / action|
 |---|---|---|
-|B1–B4 provider home|REGRESSION|L/M 16cf7ff MusicHome → MusicViewModel.refresh → MusicRepository.home → Audius/Archive sections. 0dd9a3e removed VM and HomeModule binding. Restore as separate destination.|
-|Provider search and artist/album entry|REGRESSION|L/M 16cf7ff provider cards and openMusicSearch/openMusicSourceSearch invoked AppNavHost routes. Now no Android caller from MusicHome. Restore full navigation.|
+|B1–B4 provider home|WORKS|L/M regression: 0dd9a3e removed VM and HomeModule binding. Restored 16cf7ff code: MusicHome → Providers → ProviderMusic → MusicViewModel.refresh → MusicRepository.home → Audius/Archive sections. Entry restored; remote results unverified.|
+|Provider search and artist/album entry|WORKS|L/M regression: 0dd9a3e removed Android callers. Restored 16cf7ff cards and openMusicSearch/openMusicSourceSearch → AppNavHost MusicSearchRoute/MusicArtistRoute/MusicAlbumRoute → details. Navigation trace only.|
 |InnerTubeX home|BROKEN|I/M D → home() with only successful five-minute memory cache; no fallback.|
 |Quick Picks|BROKEN|M listens to related history; DiscoverMusic rebrands first twelve home songs if shelf missing. Use actual picks or history-based recommendations.|
 |Charts|BROKEN|I D → charts() → FEmusic_charts; blocked by D.|
@@ -113,7 +113,7 @@ G dependency: paste → DownloadSheet/LinkResolver → InstagramFetcher.read onl
 |HTTP adaptive 32|BROKEN|L Downloads parts → ParallelHttpDownloader range plan/backoff; verify server 206, fallback and bytes.|
 |Stream adaptive 32|BROKEN|L DiskHlsDownloader orders segments and adapts window; verify actual playlist.|
 |yt-dlp adaptive 32|BROKEN|Y resolves URLs → same HTTP/HLS workers, no separate Python transfer scheduler. Verify formats.|
-|Torrent throughput|REGRESSION|L bd89b83/16cf7ff LibtorrentManager.attach used TorrentPolicy.torrentConnections() 256/48; changed to downloadParts default 8, maximum 32/8, even 1. Separate peer discovery from HTTP concurrency.|
+|Torrent throughput|BROKEN|L regression in peer budget fixed: bd89b83/16cf7ff LibtorrentManager.attach used TorrentPolicy.torrentConnections() 256/48; changed to downloadParts default 8, maximum 32/8, even 1. Restored original attach for both new and resumed torrents. Actual speed unmeasured.|
 |Torrent adaptive 32|BROKEN|L libtorrent schedules blocks; peer count is not parallel pieces. Bound work separately from peer budget.|
 |Pause|BROKEN|L task actions → engine cancellation/part state or torrent checkpoint; verify no data loss.|
 |Resume|BROKEN|L multipart lengths / torrent resume data; verify process restart and output.|
@@ -175,6 +175,8 @@ G dependency: paste → DownloadSheet/LinkResolver → InstagramFetcher.read onl
 |Crash logs|BROKEN|L Crash log → read/delete last-crash.txt; needs real uncaught trace.|
 
 ## JD device test
+
+For the restored catalog: Music → Providers → Search, then Search source on an Audius or Archive shelf. Open track, artist and album cards and refresh. Switch to Library without losing saved entries.
 
 1. Record version/ABI and Android version. Upgrade preserving data. Cold start twice. Me → Settings → Data, backup and diagnostics → Crash log; capture stack before deleting if any. Check no assistant overlay/settings.
 2. Downloads → downloaded MP4 → seek → rotate → PiP → return → lock/unlock. Repeat with audio and a video menu → Listen, including immediately after launch, offline and after moving a file. Check title, cover, error and retry. Try a decoder-pack file.

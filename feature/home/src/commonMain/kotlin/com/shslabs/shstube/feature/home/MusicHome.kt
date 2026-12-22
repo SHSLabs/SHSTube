@@ -33,15 +33,20 @@ import org.koin.compose.koinInject
 
 @Composable
 internal fun MusicHome(actions: HomeActions) {
-    var library by rememberSaveable { mutableStateOf(false) }
+    var destination by rememberSaveable { mutableStateOf("Discover") }
     Column(Modifier.fillMaxSize()) {
         LazyRow(contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.lg),
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
-            item { FilterChip(!library, { library = false }, label = { Text("Discover") }, shape = MaterialTheme.shapes.medium) }
-            item { FilterChip(library, { library = true }, label = { Text("Library") }, shape = MaterialTheme.shapes.medium) }
+            items(listOf("Discover", "Library", "Providers")) { name ->
+                FilterChip(destination == name, { destination = name }, label = { Text(name) }, shape = MaterialTheme.shapes.medium)
+            }
             item { TextButton(actions.openLibrary, shape = MaterialTheme.shapes.medium) { Text("Downloads") } }
         }
-        if (library) MusicLibrary(actions) else DiscoverMusic(actions)
+        when (destination) {
+            "Library" -> MusicLibrary(actions)
+            "Providers" -> ProviderMusic(actions)
+            else -> DiscoverMusic(actions)
+        }
     }
 }
 

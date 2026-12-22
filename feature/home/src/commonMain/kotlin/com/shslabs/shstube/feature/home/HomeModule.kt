@@ -6,6 +6,7 @@ import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 
 val homeModule = module {
+    viewModel { MusicViewModel(get()) }
     viewModel { HomeViewModel(get(), get(), get(), get(), get()) }
     viewModel { TorrentsViewModel(get()) }
     viewModel { YouTubeSearchViewModel(get(), get()) }
