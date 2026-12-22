@@ -84,6 +84,7 @@ data class BackupFile(
             "downloadParts" to s.downloadParts.toString(), "subtitleLanguages" to s.subtitleLanguages,
             "embedSubtitles" to s.embedSubtitles.toString(), "musicDataSaver" to s.musicDataSaver.toString(),
             "musicLyrics" to s.musicLyrics.toString(),
+            "reduceMeMotion" to s.reduceMeMotion.toString(),
             "captionStyle" to s.captionStyle.encode(),
         )
 
@@ -109,6 +110,7 @@ data class BackupFile(
                 subtitleLanguages = m["subtitleLanguages"]?.take(256) ?: s.subtitleLanguages,
                 embedSubtitles = b("embedSubtitles", s.embedSubtitles),
                 musicDataSaver = b("musicDataSaver", s.musicDataSaver), musicLyrics = b("musicLyrics", s.musicLyrics),
+                reduceMeMotion = b("reduceMeMotion", s.reduceMeMotion),
                 sponsorBlock = b("sponsorBlock", s.sponsorBlock),
                 captionStyle = m["captionStyle"]?.let { CaptionStyle.decode(it) } ?: s.captionStyle,
             )

@@ -163,6 +163,10 @@ fun SettingsScreen(actions: SettingsActions) {
                         ThemeMode.SYSTEM -> "System"; ThemeMode.LIGHT -> "Light"; ThemeMode.DARK -> "Dark"
                     }, onClick = actions.theme)
                     RowDivider()
+                    SwitchRow("Reduce motion", "Turn off transitions on the Me tab", s.reduceMeMotion, QtIcons.ExpandMore) { value ->
+                        vm.update { it.copy(reduceMeMotion = value) }
+                    }
+                    RowDivider()
                     NavRow(QtIcons.Public, "Content region", trailing = s.contentRegion.ifBlank { "Auto" }, onClick = actions.region)
                     RowDivider()
                     SwitchRow("Recommended on home", "Show videos picked for you (or trending) on the Home tab", s.showTrending, QtIcons.TrendingUp) { v ->

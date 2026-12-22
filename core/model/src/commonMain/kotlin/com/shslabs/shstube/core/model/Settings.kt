@@ -79,6 +79,7 @@ data class AppSettings(
     val analyticsEnabled: Boolean = true,
     /** How captions look in the players. */
     val captionStyle: CaptionStyle = CaptionStyle(),
+    val reduceMeMotion: Boolean = false,
 )
 
 /** Caption look: [size] scales the base text size; [position] 0 = top of the video … 1 = bottom. Colors are ARGB. */

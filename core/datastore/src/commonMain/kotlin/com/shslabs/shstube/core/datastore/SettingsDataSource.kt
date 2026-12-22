@@ -61,6 +61,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         val embedSubtitles = booleanPreferencesKey("embed_subtitles")
         val musicDataSaver = booleanPreferencesKey("music_data_saver")
         val musicLyrics = booleanPreferencesKey("music_lyrics")
+        val reduceMeMotion = booleanPreferencesKey("reduce_me_motion")
         val defaultQuality = stringPreferencesKey("default_quality")
         val sponsorBlock = booleanPreferencesKey("sponsor_block")
         val pinnedFolders = stringPreferencesKey("pinned_folders")
@@ -117,6 +118,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
             p[K.embedSubtitles] = s.embedSubtitles
             p[K.musicDataSaver] = s.musicDataSaver
             p[K.musicLyrics] = s.musicLyrics
+            p[K.reduceMeMotion] = s.reduceMeMotion
             p[K.defaultQuality] = s.defaultQuality
             p[K.sponsorBlock] = s.sponsorBlock
             p[K.pinnedFolders] = s.pinnedFolders.joinToString(",")
@@ -177,6 +179,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         embedSubtitles = p[K.embedSubtitles] ?: false,
         musicDataSaver = p[K.musicDataSaver] ?: false,
         musicLyrics = p[K.musicLyrics] ?: true,
+        reduceMeMotion = p[K.reduceMeMotion] ?: false,
         defaultQuality = p[K.defaultQuality] ?: "ASK",
         sponsorBlock = p[K.sponsorBlock] ?: true,
         pinnedFolders = p[K.pinnedFolders]?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty(),

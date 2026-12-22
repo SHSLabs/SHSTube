@@ -5,12 +5,17 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shslabs.shstube.core.common.Format
 import com.shslabs.shstube.core.data.LibraryRepository
 import com.shslabs.shstube.core.data.SavedVideosRepository
+import com.shslabs.shstube.core.data.SettingsRepository
 import com.shslabs.shstube.core.data.music.MusicLibraryRepository
 import com.shslabs.shstube.core.designsystem.MotionTokens
 import com.shslabs.shstube.core.model.DownloadStatus
@@ -109,6 +115,10 @@ fun MeScreen(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Un
     val bottomBarHeight = LocalBottomBarHeight.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val settings = koinInject<SettingsRepository>()
+    val reduced by remember(settings) { settings.settings.map { it.reduceMeMotion }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = true)
+    var linksVisible by rememberSaveable { mutableStateOf(true) }
 
     fun confirm(message: String) {
         scope.launch {
@@ -168,12 +178,20 @@ fun MeScreen(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Un
                     androidx.compose.material3.IconButton(onSettings) { Icon(QtIcons.Settings, "Open settings") }
                 }
             }
-            item { LibrarySummary(onDownloads, onSaved, onPlaylists, onHistory) }
+            item { LibrarySummary(onDownloads, onSaved, onPlaylists, onHistory, reduced) }
             item { MeSectionHeading("Developer") }
             item {
                 MeCard {
+                    val accent by animateColorAsState(
+                        if (linksVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        if (reduced) snap() else tween(MotionTokens.Short2, easing = MotionTokens.Easing), label = "Developer links",
+                    )
                     Column(
-                        Modifier.fillMaxWidth().padding(spacing.xxl),
+                        Modifier.fillMaxWidth()
+                            .semantics { stateDescription = if (linksVisible) "Expanded" else "Collapsed" }
+                            .clickable(role = Role.Button, onClickLabel = if (linksVisible) "Hide developer links" else "Show developer links") {
+                                linksVisible = !linksVisible
+                            }.padding(spacing.xxl),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(spacing.sm),
                     ) {
@@ -181,7 +199,8 @@ fun MeScreen(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Un
                             painterResource(R.drawable.jd_avatar),
                             contentDescription = "Photo of Sazzad Hussain Shobuj",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(spacing.xxxxxl).clip(MaterialTheme.shapes.large),
+                            modifier = Modifier.border(QtDepth.Border, accent, MaterialTheme.shapes.large)
+                                .padding(spacing.xs).size(spacing.xxxxxl).clip(MaterialTheme.shapes.medium),
                         )
                         Text(
                             "Sazzad Hussain Shobuj",
@@ -189,18 +208,21 @@ fun MeScreen(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Un
                             textAlign = TextAlign.Center,
                         )
                         Text("Developer · SHSLabs", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(QtIcons.ExpandMore, null, Modifier.rotate(if (linksVisible) 180f else 0f))
                     }
-                    MeDivider()
-                    MeActionRow("Company", "@Shslab-inc", QtIcons.OpenInNew, "Open company on GitHub") {
-                        openLink("https://github.com/Shslab-inc")
-                    }
-                    MeDivider()
-                    MeActionRow("Blog", "https://shslab.cyou", QtIcons.OpenInNew, "Open blog") {
-                        openLink("https://shslab.cyou")
-                    }
-                    MeDivider()
-                    MeActionRow("GitHub", "shslabs/SHSTube", QtIcons.OpenInNew, "Open GitHub repository") {
-                        openLink("https://github.com/shslabs/SHSTube")
+                    Details(linksVisible, reduced) {
+                        MeDivider()
+                        MeActionRow("Company", "@Shslab-inc", QtIcons.OpenInNew, "Open company on GitHub") {
+                            openLink("https://github.com/Shslab-inc")
+                        }
+                        MeDivider()
+                        MeActionRow("Blog", "https://shslab.cyou", QtIcons.OpenInNew, "Open blog") {
+                            openLink("https://shslab.cyou")
+                        }
+                        MeDivider()
+                        MeActionRow("GitHub", "shslabs/SHSTube", QtIcons.OpenInNew, "Open GitHub repository") {
+                            openLink("https://github.com/shslabs/SHSTube")
+                        }
                     }
                 }
             }
@@ -242,7 +264,16 @@ fun MeScreen(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Un
 private data class LibraryStats(val files: Int, val bytes: Long, val saved: Int, val favorites: Int, val listenedMs: Long)
 
 @Composable
-private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Unit, onHistory: () -> Unit) {
+private fun Details(visible: Boolean, reduced: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(visible = visible,
+        enter = if (reduced) EnterTransition.None else expandVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing)),
+        exit = if (reduced) ExitTransition.None else shrinkVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing))) {
+        Column { content() }
+    }
+}
+
+@Composable
+private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlaylists: () -> Unit, onHistory: () -> Unit, reduced: Boolean) {
     val library = koinInject<LibraryRepository>()
     val saved = koinInject<SavedVideosRepository>()
     val music = koinInject<MusicLibraryRepository>()
@@ -265,7 +296,7 @@ private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlayl
     }.collectAsStateWithLifecycle(initialValue = null)
     // Compose observes Android's animator duration scale, including the zero-motion setting.
     val rotation by animateFloatAsState(if (expanded) 180f else 0f,
-        tween(MotionTokens.Short2, easing = MotionTokens.Easing), label = "Library details")
+        if (reduced) snap() else tween(MotionTokens.Short2, easing = MotionTokens.Easing), label = "Library details")
     MeCard {
         Row(Modifier.fillMaxWidth().sizeIn(minHeight = spacing.xxxxxl)
             .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
@@ -283,10 +314,7 @@ private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlayl
             }
             Icon(QtIcons.ExpandMore, null, Modifier.rotate(rotation))
         }
-        AnimatedVisibility(visible = expanded,
-            enter = expandVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing)),
-            exit = shrinkVertically(tween(MotionTokens.Short4, easing = MotionTokens.Easing))) {
-            Column {
+        Details(expanded, reduced) {
                 if (failed) androidx.compose.material3.TextButton({ failed = false; retry++ }, shape = MaterialTheme.shapes.medium) { Text("Retry library totals") }
                 val totals = stats
                 MeDivider()
@@ -301,7 +329,6 @@ private fun LibrarySummary(onDownloads: () -> Unit, onSaved: () -> Unit, onPlayl
                     MeDivider()
                     Text("Music in recent history · ${Format.durationMs(totals.listenedMs)}", Modifier.padding(spacing.lg), style = MonoTextStyle)
                 }
-            }
         }
     }
 }

@@ -41,7 +41,7 @@ class BackupFileTest {
     @Test
     fun transferMusicAndSubtitleSettingsRoundTrip() {
         val initial = AppSettings(downloadParts = 32, subtitleLanguages = "en,bn", embedSubtitles = true,
-            musicDataSaver = true, musicLyrics = false)
+            musicDataSaver = true, musicLyrics = false, reduceMeMotion = true)
         assertEquals(initial, BackupFile.applySettings(AppSettings(), BackupFile.settingsOf(initial)))
         assertEquals(initial, BackupFile.applySettings(initial, mapOf("playbackSpeed" to "NaN", "downloadParts" to "999")))
     }

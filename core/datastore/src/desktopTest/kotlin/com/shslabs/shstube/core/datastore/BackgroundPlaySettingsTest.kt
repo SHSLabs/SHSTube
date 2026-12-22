@@ -25,6 +25,15 @@ class BackgroundPlaySettingsTest {
     }
 
     @Test
+    fun reducedMotionSurvivesReopeningSettings() = runBlocking {
+        val store = MemoryStore()
+        val source = SettingsDataSource(store, "Downloads")
+        assertFalse(source.current().reduceMeMotion)
+        source.update { it.copy(reduceMeMotion = true) }
+        assertTrue(SettingsDataSource(store, "Downloads").current().reduceMeMotion)
+    }
+
+    @Test
     fun savedOptOutIsPreserved() = runBlocking {
         val store = MemoryStore(preferencesOf(key to false))
         val source = SettingsDataSource(store, "Downloads")
