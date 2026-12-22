@@ -286,7 +286,7 @@ internal class LibtorrentManager(
         refresh()
     }
 
-    private fun attach(params: AddTorrentParams, directory: File, properties: Properties): Transfer {
+    private suspend fun attach(params: AddTorrentParams, directory: File, properties: Properties): Transfer {
         val id = params.infoHashes.best.toHex()
         require(HASH.matches(id) && id == directory.name) { "Invalid saved torrent." }
         val stage = File(platform.stagingDirectory, id)
@@ -298,7 +298,8 @@ internal class LibtorrentManager(
             .and_(TorrentFlags.DISABLE_DHT.inv()).and_(TorrentFlags.DISABLE_LSD.inv())
             .and_(TorrentFlags.DISABLE_PEX.inv()).and_(TorrentFlags.SEQUENTIAL_DOWNLOAD.inv())
             .or_(TorrentFlags.PAUSED)
-        params.maxConnections = TorrentPolicy.torrentConnections()
+        // libtorrent schedules pieces itself; bound concurrent peers, not piece sizes.
+        params.maxConnections = settings.current().downloadParts.coerceIn(1, if (TorrentPolicy.lowMemory()) 8 else 32)
         params.maxUploads = TorrentPolicy.uploadSlots()
         params.downloadLimit = 0
         params.uploadLimit = 0

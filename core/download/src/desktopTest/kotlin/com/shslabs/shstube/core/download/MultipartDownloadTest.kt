@@ -20,7 +20,7 @@ class MultipartDownloadTest {
 
     @Test
     fun balancedPartsCoverEveryByteAndRespectConnectionLimit() {
-        for (count in 1..8) {
+        for (count in 1..32) {
             val total = 101L
             val ranges = (0 until count).map { SegmentPlan.partRange(it, total, count) }
             assertEquals(0L, ranges.first().first)
@@ -32,7 +32,8 @@ class MultipartDownloadTest {
         assertEquals(4, SegmentPlan.connectionsFor(10L * 1024 * 1024))
         assertEquals(6, SegmentPlan.connectionsFor(100L * 1024 * 1024, 6))
         assertEquals(1, SegmentPlan.connectionsFor(Long.MAX_VALUE, 1))
-        assertEquals(8, SegmentPlan.connectionsFor(Long.MAX_VALUE, 100))
+        assertEquals(32, SegmentPlan.connectionsFor(Long.MAX_VALUE, 100))
+        assertEquals(16, SegmentPlan.connectionsFor(100L * 1024 * 1024, 32))
     }
 
     @Test

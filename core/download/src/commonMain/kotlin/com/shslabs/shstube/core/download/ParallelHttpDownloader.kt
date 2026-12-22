@@ -80,16 +80,28 @@ internal class ParallelHttpDownloader(
             publish()
             try {
                 // Preserve the saved layout but reduce the number of writers under memory pressure.
-                val workers = Semaphore(minOf(state.count, connectionLimit()).coerceAtLeast(1))
-                coroutineScope {
-                    state.pending().map { i -> async {
-                        workers.withPermit {
-                            fetchPart(url, headers, state, i, probe.validator, counter, meter) { running ->
-                                if (running) active.add(i) else active.remove(i)
-                                publish()
-                            }
+                var width = minOf(state.count, configured, connectionLimit()).coerceAtLeast(1)
+                while (true) {
+                    val workers = Semaphore(width)
+                    try {
+                        coroutineScope {
+                            state.pending().map { i -> async {
+                                workers.withPermit {
+                                    fetchPart(url, headers, state, i, probe.validator, counter, meter, width > 1) { running ->
+                                        if (running) active.add(i) else active.remove(i)
+                                        publish()
+                                    }
+                                }
+                            } }.awaitAll()
                         }
-                    } }.awaitAll()
+                        break
+                    } catch (e: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        if (width == 1 || !e.transientConnection()) throw e
+                        // All writers have joined. Reopen only unfinished ranges at their next byte.
+                        width = maxOf(1, width / 2)
+                        delay(if (e is HttpStatusException) 5000L else 750L)
+                    }
                 }
             } catch (_: RangeRejected) {
                 currentCoroutineContext().ensureActive()
@@ -128,7 +140,7 @@ internal class ParallelHttpDownloader(
 
     private suspend fun fetchPart(
         url: String, headers: Map<String, String>, state: MultipartState, i: Int, validator: String?,
-        counter: AtomicLong, meter: SpeedMeter, activity: (Boolean) -> Unit,
+        counter: AtomicLong, meter: SpeedMeter, adaptive: Boolean, activity: (Boolean) -> Unit,
     ) {
         val range = state.range(i)
         val progress = state.progress[i]
@@ -136,7 +148,7 @@ internal class ParallelHttpDownloader(
         var publishedAt = 0L
         RandomAccessFile(state.file(i), "rw").use { output ->
             try {
-                retry {
+                retry(adaptive) {
                     while (progress.get() < state.size(i)) transfers.withPermit {
                         activity(true)
                         try {
@@ -257,13 +269,17 @@ internal class ParallelHttpDownloader(
             files.forEach { if (it.exists() && !it.deleteRecursively()) throw IOException("Could not reset download parts") }
         }
 
-        suspend fun <T> retry(block: suspend () -> T): T {
+        private fun IOException.transientConnection() = this is java.net.SocketException || this is java.net.SocketTimeoutException ||
+            this is java.io.EOFException || message == "Connection closed early" || this is HttpStatusException && code in setOf(408, 429, 503)
+
+        suspend fun <T> retry(adaptive: Boolean = false, block: suspend () -> T): T {
             var attempt = 0
             while (true) {
                 currentCoroutineContext().ensureActive()
                 try { return block() } catch (e: IOException) {
                     currentCoroutineContext().ensureActive()
                     val fatal = e is RangeRejected || e is HttpStatusException && e.code in 400..499 && e.code !in setOf(408, 429)
+                    if (adaptive && e.transientConnection()) throw e
                     if (fatal || attempt >= 5 || e.message?.contains("ENOSPC") == true || e.message?.contains("No space left") == true) throw e
                     delay(minOf(15_000L, 500L shl attempt++) + Random.nextLong(250))
                 }
@@ -281,6 +297,6 @@ internal object TransferBudget {
         val headroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
         return lowRamDevice || runtime.maxMemory() <= 256L * 1024 * 1024 || headroom < 64L * 1024 * 1024
     }
-    fun connections() = if (constrained()) 4 else 8
-    fun transfers() = if (constrained()) 6 else 12
+    fun connections() = if (constrained()) 4 else 32
+    fun transfers() = if (constrained()) 6 else 32
 }

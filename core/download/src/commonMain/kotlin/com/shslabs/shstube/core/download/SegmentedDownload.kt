@@ -27,15 +27,17 @@ internal object SegmentPlan {
     }
 
     /** Parallel connections for a file of [total] bytes: more for big files, one for tiny ones. */
-    fun connectionsFor(total: Long, configured: Int = 8): Int = minOf(configured.coerceIn(1, 8), when {
+    fun connectionsFor(total: Long, configured: Int = 8): Int = minOf(configured.coerceIn(1, 32), when {
         total < 2L * 1024 * 1024 -> 1
         total < 24L * 1024 * 1024 -> 4
-        else -> 8
+        total < 64L * 1024 * 1024 -> 8
+        total < 128L * 1024 * 1024 -> 16
+        else -> 32
     })
 
     /** N contiguous, balanced ranges, independent of the legacy fixed-size chunk layout. */
     fun partRange(i: Int, total: Long, count: Int): LongRange {
-        require(total > 0 && count in 1..8 && count.toLong() <= total && i in 0 until count)
+        require(total > 0 && count in 1..32 && count.toLong() <= total && i in 0 until count)
         val size = total / count
         val extra = total % count
         val start = i * size + minOf(i.toLong(), extra)
@@ -192,7 +194,7 @@ internal class MultipartState private constructor(
                 val lines = manifest.readLines()
                 require(lines.size == 4 && lines[0] == "1" && lines[1].toLong() == total)
                 require(lines[3] == validator.orEmpty())
-                lines[2].toInt().also { require(it in 1..8 && it.toLong() <= total) }
+                lines[2].toInt().also { require(it in 1..32 && it.toLong() <= total) }
             }.getOrNull()
             val count = saved ?: SegmentPlan.connectionsFor(total, configured)
             if (saved == null && dir.exists() && !dir.deleteRecursively()) throw IOException("Could not reset download parts")

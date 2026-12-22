@@ -4,6 +4,11 @@ import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
+internal const val CAPTION_SQL = "ALTER TABLE downloads ADD COLUMN captionSelection TEXT"
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(connection: SQLiteConnection) { connection.execSQL(CAPTION_SQL) }
+}
+
 /** Identical additive SQL on Android (compat mode) and desktop (SQLiteDriver mode). */
 val MUSIC_V11_SQL: List<String> = listOf(
     "CREATE TABLE IF NOT EXISTS music_tracks (trackKey TEXT NOT NULL PRIMARY KEY, provider TEXT NOT NULL, providerTrackId TEXT NOT NULL, title TEXT NOT NULL, durationMs INTEGER, sourcePage TEXT NOT NULL, artwork TEXT, payload TEXT NOT NULL, schemaVersion INTEGER NOT NULL, refreshedAt INTEGER NOT NULL)",

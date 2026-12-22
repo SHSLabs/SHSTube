@@ -37,6 +37,8 @@ data class SheetUi(
     val cuttable: Boolean = false,
     /** The site says the video was removed or is private: no point looking further. */
     val gone: Boolean = false,
+    val captions: List<com.shslabs.shstube.core.model.SubtitleTrack> = emptyList(),
+    val captionSelection: Set<String>? = null,
 )
 
 class DownloadSheetViewModel(
@@ -188,6 +190,8 @@ class DownloadSheetViewModel(
         }
     }
 
+    fun selectCaptions(values: Set<String>?) = _ui.update { it.copy(captionSelection = values) }
+
     fun retry() {
         val t = loadedFor ?: return
         loadedFor = null
@@ -222,7 +226,8 @@ class DownloadSheetViewModel(
         )
         // Not viewModelScope: the share sheet's activity finishes the moment a format is tapped, which would
         // cancel the request before it's saved.
-        val request = option.toRequest(s.title, s.pageUrl, s.thumbnail, s.durationSec, s.headers).copy(startAfter = startAfter, wifiOnly = wifiOnly)
+        val request = option.toRequest(s.title, s.pageUrl, s.thumbnail, s.durationSec, s.headers).copy(
+            startAfter = startAfter, wifiOnly = wifiOnly, captionSelection = s.captionSelection?.joinToString(","))
         downloads.submit(if (clip == null) request else clipRequest(request, option, clip, s.durationSec))
     }
 }

@@ -27,7 +27,7 @@ class MusicMigrationTest {
     @Test fun roomValidatesMigrationAndPreservesLegacyRows() = runBlocking {
         val file = File.createTempFile("music-v10-", ".db").also { it.delete() }
         createV10(file.absolutePath)
-        val room = Room.databaseBuilder<SHSTubeDatabase>(file.absolutePath).setDriver(BundledSQLiteDriver()).addMigrations(MIGRATION_10_11).build()
+        val room = Room.databaseBuilder<SHSTubeDatabase>(file.absolutePath).setDriver(BundledSQLiteDriver()).addMigrations(MIGRATION_10_11, MIGRATION_11_12).build()
         try {
             // Opening through generated Room code validates every column, index and foreign key.
             assertEquals("Existing music", room.localPlaylistDao().getPlaylist(7)?.name)

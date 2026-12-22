@@ -57,6 +57,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         val keepScreenOn = booleanPreferencesKey("keep_screen_on")
         val autoSubtitles = booleanPreferencesKey("auto_subtitles")
         val saveSubtitles = booleanPreferencesKey("save_subtitles")
+        val subtitleLanguages = stringPreferencesKey("subtitle_languages")
         val defaultQuality = stringPreferencesKey("default_quality")
         val sponsorBlock = booleanPreferencesKey("sponsor_block")
         val pinnedFolders = stringPreferencesKey("pinned_folders")
@@ -82,7 +83,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
             p[K.dir] = s.downloadDir
             p[K.wifiTasks] = s.maxTasksWifi
             p[K.mobileTasks] = s.maxTasksMobile
-            p[K.downloadParts] = s.downloadParts.coerceIn(1, 8)
+            p[K.downloadParts] = s.downloadParts.coerceIn(1, 32)
             p[K.speed] = s.speedLimitKbps
             p[K.mobileData] = s.allowMobileData
             p[K.nProgress] = s.notifyProgress
@@ -109,6 +110,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
             p[K.keepScreenOn] = s.keepScreenOn
             p[K.autoSubtitles] = s.autoSubtitles
             p[K.saveSubtitles] = s.saveSubtitles
+            p[K.subtitleLanguages] = s.subtitleLanguages.take(256)
             p[K.defaultQuality] = s.defaultQuality
             p[K.sponsorBlock] = s.sponsorBlock
             p[K.pinnedFolders] = s.pinnedFolders.joinToString(",")
@@ -138,7 +140,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         downloadDir = downloadDirectory(p[K.dir]),
         maxTasksWifi = p[K.wifiTasks] ?: 4,
         maxTasksMobile = p[K.mobileTasks] ?: 2,
-        downloadParts = (p[K.downloadParts] ?: 8).coerceIn(1, 8),
+        downloadParts = (p[K.downloadParts] ?: 8).coerceIn(1, 32),
         speedLimitKbps = p[K.speed] ?: 0,
         allowMobileData = p[K.mobileData] ?: true,
         notifyProgress = p[K.nProgress] ?: true,
@@ -165,6 +167,7 @@ class SettingsDataSource(private val dataStore: DataStore<Preferences>, val defa
         keepScreenOn = p[K.keepScreenOn] ?: true,
         autoSubtitles = p[K.autoSubtitles] ?: true,
         saveSubtitles = p[K.saveSubtitles] ?: true,
+        subtitleLanguages = p[K.subtitleLanguages].orEmpty(),
         defaultQuality = p[K.defaultQuality] ?: "ASK",
         sponsorBlock = p[K.sponsorBlock] ?: true,
         pinnedFolders = p[K.pinnedFolders]?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty(),

@@ -8,6 +8,9 @@ import org.koin.android.ext.koin.androidContext
 internal actual fun buildDatabase(scope: org.koin.core.scope.Scope): SHSTubeDatabase = with(scope) {
     Room.databaseBuilder(androidContext(), SHSTubeDatabase::class.java, "quicktube.db")
         .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, ANDROID_MIGRATION_10_11)
+        .addMigrations(object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) { db.execSQL(CAPTION_SQL) }
+        })
         .fallbackToDestructiveMigrationOnDowngrade(true)
         .build()
 }

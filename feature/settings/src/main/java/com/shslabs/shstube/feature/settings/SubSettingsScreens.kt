@@ -64,10 +64,13 @@ fun DownloadSettingsScreen(onBack: () -> Unit) {
             GroupLabel("Downloads")
             SettingsGroup {
                 NavRow(QtIcons.Hd, "Default quality", qualityLabel(s.defaultQuality)) { dialog = "quality" }
-                RowDivider()
+            }
+            GroupLabel("Subtitles")
+            SettingsGroup {
                 SwitchRow("Save subtitles", "YouTube videos come with their captions (.srt) when they have them", s.saveSubtitles, QtIcons.Subtitles) { v ->
                     vm.update { it.copy(saveSubtitles = v) }
                 }
+                NavRow(QtIcons.ClosedCaption, "Preferred languages", s.subtitleLanguages.ifBlank { "Automatic" }) { dialog = "languages" }
             }
             GroupLabel("Network")
             SettingsGroup {
@@ -122,6 +125,13 @@ fun DownloadSettingsScreen(onBack: () -> Unit) {
                 dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
             )
         }
+        "languages" -> {
+            var codes by remember { mutableStateOf(s.subtitleLanguages) }
+            AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Preferred subtitle languages") },
+                text = { androidx.compose.material3.OutlinedTextField(codes, { codes = it.take(256) },
+                    label = { Text("Language codes, e.g. en, bn, es") }, supportingText = { Text("Leave blank for automatic selection") }) },
+                confirmButton = { TextButton({ vm.update { it.copy(subtitleLanguages = codes.trim()) }; dialog = null }) { Text("Save") } })
+        }
         "parts" -> AlertDialog(
             onDismissRequest = { dialog = null },
             modifier = Modifier.border(QtDepth.Border, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.extraLarge),
@@ -135,12 +145,10 @@ fun DownloadSettingsScreen(onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(bottom = MaterialTheme.spacing.sm),
                     )
-                    listOf(1, 2, 4, 6, 8).forEach { count ->
-                        RadioRow(if (count == 1) "1 part (single stream)" else "Up to $count parts", s.downloadParts == count) {
-                            vm.update { it.copy(downloadParts = count) }
-                            dialog = null
-                        }
-                    }
+                    var parts by remember { mutableFloatStateOf(s.downloadParts.toFloat()) }
+                    Text("Maximum parts: ${parts.toInt()}")
+                    Slider(parts, { parts = kotlin.math.round(it) }, valueRange = 1f..32f, steps = 30,
+                        onValueChangeFinished = { vm.update { it.copy(downloadParts = parts.toInt()) } })
                 }
             },
             confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } },

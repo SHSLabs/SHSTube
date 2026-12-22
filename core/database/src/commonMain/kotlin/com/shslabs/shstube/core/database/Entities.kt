@@ -48,6 +48,7 @@ data class DownloadEntity(
     @ColumnInfo(defaultValue = "0") val startAfter: Long = 0,
     /** Waits for Wi-Fi even when downloads may use mobile data. */
     @ColumnInfo(defaultValue = "0") val wifiOnly: Boolean = false,
+    val captionSelection: String? = null,
 )
 
 /** A bulk download: many links saved into one folder. */

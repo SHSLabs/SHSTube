@@ -15,7 +15,7 @@ import org.koin.dsl.module
         MusicFavoriteEntity::class, MusicRecentPlayEntity::class, MusicDownloadLinkEntity::class,
         MusicRecentSearchEntity::class, MusicCatalogCacheEntity::class, PlaybackQueueSnapshotEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 @ConstructedBy(SHSTubeDatabaseConstructor::class)

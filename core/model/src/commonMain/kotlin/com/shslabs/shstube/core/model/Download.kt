@@ -86,6 +86,7 @@ data class DownloadRequest(
     val startAfter: Long = 0,
     /** Waits for Wi-Fi even when mobile data is allowed. */
     val wifiOnly: Boolean = false,
+    val captionSelection: String? = null,
 )
 
 /** When a download sheet's "Later" choice starts the download. */

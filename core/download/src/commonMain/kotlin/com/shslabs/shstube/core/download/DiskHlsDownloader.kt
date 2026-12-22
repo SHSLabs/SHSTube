@@ -31,7 +31,7 @@ internal class DiskHlsDownloader(
     private val transfers: Semaphore,
     private val consume: suspend (Int) -> Unit = {},
 ) {
-    suspend fun fetch(url: String, headers: Map<String, String>, part: File, isAudio: Boolean, p: TaskProgress) = withContext(Dispatchers.IO) {
+    suspend fun fetch(url: String, headers: Map<String, String>, part: File, isAudio: Boolean, p: TaskProgress, configured: Int = 8) = withContext(Dispatchers.IO) {
         val playlist = try {
             hls.loadMedia(url, headers)
         } catch (e: com.shslabs.shstube.core.extractor.HlsHttpException) {
@@ -111,7 +111,8 @@ internal class DiskHlsDownloader(
                 }
                 while (done < playlist.segments.size) {
                     currentCoroutineContext().ensureActive()
-                    val batch = playlist.segments.subList(done, minOf(done + TransferBudget.connections(), playlist.segments.size))
+                    val width = configured.coerceIn(1, TransferBudget.connections())
+                    val batch = playlist.segments.subList(done, minOf(done + width, playlist.segments.size))
                     segmentProgress.clear()
                     committed.set(offset)
                     val batchStart = done

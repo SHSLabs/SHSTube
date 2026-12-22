@@ -28,7 +28,7 @@ class DownloadPartsSettingsTest {
     @Test
     fun clampsStoredAndUpdatedCounts() = runBlocking {
         val key = intPreferencesKey("download_parts")
-        for ((value, expected) in listOf(-1 to 1, 0 to 1, 9 to 8, Int.MAX_VALUE to 8)) {
+        for ((value, expected) in listOf(-1 to 1, 0 to 1, 9 to 9, 32 to 32, Int.MAX_VALUE to 32)) {
             val source = SettingsDataSource(MemoryStore(preferencesOf(key to value)), "Downloads")
             assertEquals(expected, source.current().downloadParts)
             source.update { it.copy(downloadParts = value) }
