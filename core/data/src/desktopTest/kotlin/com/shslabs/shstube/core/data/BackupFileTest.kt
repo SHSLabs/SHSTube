@@ -30,11 +30,20 @@ class BackupFileTest {
 
     @Test
     fun settingsApplyAndIgnoreJunk() {
-        val s = BackupFile.applySettings(AppSettings(), mapOf("themeMode" to "DARK", "playbackSpeed" to "1.25", "videoEndMode" to "nonsense", "sponsorBlock" to "false"))
+        val initial = AppSettings(videoEndMode = VideoEndMode.REPEAT_ONE)
+        val s = BackupFile.applySettings(initial, mapOf("themeMode" to "DARK", "playbackSpeed" to "1.25", "videoEndMode" to "nonsense", "sponsorBlock" to "false"))
         assertEquals(ThemeMode.DARK, s.themeMode)
         assertEquals(1.25f, s.playbackSpeed)
         assertEquals(VideoEndMode.REPEAT_ONE, s.videoEndMode)
         assertEquals(false, s.sponsorBlock)
+    }
+
+    @Test
+    fun transferMusicAndSubtitleSettingsRoundTrip() {
+        val initial = AppSettings(downloadParts = 32, subtitleLanguages = "en,bn", embedSubtitles = true,
+            musicDataSaver = true, musicLyrics = false)
+        assertEquals(initial, BackupFile.applySettings(AppSettings(), BackupFile.settingsOf(initial)))
+        assertEquals(initial, BackupFile.applySettings(initial, mapOf("playbackSpeed" to "NaN", "downloadParts" to "999")))
     }
 
     @Test

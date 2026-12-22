@@ -81,6 +81,9 @@ data class BackupFile(
             "videoEndMode" to s.videoEndMode.name, "keepScreenOn" to "${s.keepScreenOn}", "backgroundPlay" to "${s.backgroundPlay}",
             "autoPip" to "${s.autoPip}", "autoplayNext" to "${s.autoplayNext}", "autoSubtitles" to "${s.autoSubtitles}",
             "saveSubtitles" to "${s.saveSubtitles}", "defaultQuality" to s.defaultQuality, "sponsorBlock" to "${s.sponsorBlock}",
+            "downloadParts" to s.downloadParts.toString(), "subtitleLanguages" to s.subtitleLanguages,
+            "embedSubtitles" to s.embedSubtitles.toString(), "musicDataSaver" to s.musicDataSaver.toString(),
+            "musicLyrics" to s.musicLyrics.toString(),
             "captionStyle" to s.captionStyle.encode(),
         )
 
@@ -88,7 +91,7 @@ data class BackupFile(
         fun applySettings(s: AppSettings, m: Map<String, String>): AppSettings {
             fun b(k: String, d: Boolean) = m[k]?.toBooleanStrictOrNull() ?: d
             fun i(k: String, d: Int) = m[k]?.toIntOrNull() ?: d
-            fun f(k: String, d: Float) = m[k]?.toFloatOrNull() ?: d
+            fun f(k: String, d: Float) = m[k]?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0 } ?: d
             return s.copy(
                 themeMode = m["themeMode"]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: s.themeMode,
                 accent = m["accent"]?.let { runCatching { ThemeAccent.valueOf(it) }.getOrNull() } ?: s.accent,
@@ -102,6 +105,10 @@ data class BackupFile(
                 keepScreenOn = b("keepScreenOn", s.keepScreenOn), backgroundPlay = b("backgroundPlay", s.backgroundPlay),
                 autoPip = b("autoPip", s.autoPip), autoplayNext = b("autoplayNext", s.autoplayNext), autoSubtitles = b("autoSubtitles", s.autoSubtitles),
                 saveSubtitles = b("saveSubtitles", s.saveSubtitles), defaultQuality = m["defaultQuality"] ?: s.defaultQuality,
+                downloadParts = i("downloadParts", s.downloadParts).coerceIn(1, 32),
+                subtitleLanguages = m["subtitleLanguages"]?.take(256) ?: s.subtitleLanguages,
+                embedSubtitles = b("embedSubtitles", s.embedSubtitles),
+                musicDataSaver = b("musicDataSaver", s.musicDataSaver), musicLyrics = b("musicLyrics", s.musicLyrics),
                 sponsorBlock = b("sponsorBlock", s.sponsorBlock),
                 captionStyle = m["captionStyle"]?.let { CaptionStyle.decode(it) } ?: s.captionStyle,
             )
