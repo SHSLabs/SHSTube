@@ -23,6 +23,7 @@ import com.shslabs.shstube.core.designsystem.icon.QtIcons
 import com.shslabs.shstube.core.designsystem.spacing
 import com.shslabs.shstube.core.model.*
 import com.shslabs.shstube.core.ui.readableWidth
+import com.shslabs.shstube.core.ui.rememberStorageAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
@@ -86,6 +87,7 @@ fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKe
     val playlistPlay = com.shslabs.shstube.core.ui.LocalMusicPlaylistPlay.current
     val downloads = org.koin.compose.koinInject<com.shslabs.shstube.core.download.MusicDownloadCoordinator>()
     val batch = org.koin.compose.koinInject<com.shslabs.shstube.core.downloadsheet.BatchDownloader>()
+    val storage = rememberStorageAccess()
     val scope = rememberCoroutineScope()
     var rename by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -103,6 +105,37 @@ fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKe
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { actionError = error.message ?: "Playlist playback is unavailable" }
             finally { playing = false }
+        }
+    }
+    fun downloadPlaylist() {
+        if (downloading) return
+        downloading = true
+        bulkResult = null
+        val tracks = ui.entries.mapNotNull { ui.bindings[it.id] }
+        val (songs, recordings) = tracks.partition { it.key.source == MusicSource.YOUTUBE }
+        val unlinked = ui.entries.size - tracks.size
+        fun enqueue() {
+            scope.launch {
+                try {
+                    batch.enqueueSongs(songs)
+                    val result = downloads.enqueueAll(recordings)
+                    bulkResult = buildList {
+                        if (songs.isNotEmpty()) add("Songs sent for audio lookup: ${songs.distinctBy { it.key }.size}. See Downloads for progress.")
+                        if (recordings.isNotEmpty()) add("Other recordings queued or already saved: ${result.accepted}.")
+                        if (result.failures.isNotEmpty()) add("Skipped: ${result.failures.size}. ${result.failures.values.distinct().joinToString(" ")}")
+                        if (unlinked > 0) add("Use the original download options for $unlinked older entries.")
+                    }.joinToString(" ")
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { bulkResult = "Could not queue all downloads. Try again." }
+                finally { downloading = false }
+            }
+        }
+        if (tracks.isEmpty() || storage.granted()) enqueue()
+        else storage.request { granted ->
+            if (granted) enqueue() else {
+                downloading = false
+                bulkResult = "Storage permission is needed to save downloads."
+            }
         }
     }
     val space = MaterialTheme.spacing
@@ -135,24 +168,12 @@ fun MusicLocalPlaylistScreen(id: Long, onBack: () -> Unit, onOpenTrack: (MusicKe
                         actionError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                         TextButton({ name = ui.playlist?.name.orEmpty(); rename = true }, enabled = !ui.mutating, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Rename playlist") }
                         TextButton({ deleting = true }, enabled = !ui.mutating, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text("Delete playlist") }
-                        TextButton({
-                            downloading = true
-                            val tracks = ui.entries.mapNotNull { ui.bindings[it.id] }
-                            val (songs, recordings) = tracks.partition { it.key.source == MusicSource.YOUTUBE }
-                            val legacyCount = ui.entries.size - tracks.size
-                            scope.launch {
-                                try {
-                                    batch.enqueueSongs(songs)
-                                    val result = downloads.enqueueAll(recordings)
-                                    bulkResult = "${songs.distinctBy { it.key }.size} songs sent for audio lookup. ${result.accepted} other recordings queued or already present; ${result.failures.size + legacyCount} skipped. " +
-                                        result.failures.values.distinct().joinToString(" ") +
-                                        if (legacyCount > 0) " Legacy entries require their original download options." else ""
-                                } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (_: Exception) { bulkResult = "The permitted downloads could not be queued. Try again." }
-                                finally { downloading = false }
-                            }
-                        }, enabled = !ui.mutating && !downloading && ui.entries.isNotEmpty(), shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) { Text(if (downloading) "Checking recording rights" else "Download permitted items") }
-                        bulkResult?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        TextButton(::downloadPlaylist, enabled = !ui.mutating && !downloading && ui.entries.isNotEmpty(),
+                            shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = space.xxxxxl)) {
+                            Text(if (downloading) "Preparing downloads" else "Download permitted items")
+                        }
+                        bulkResult?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                     }
                 }
                 item(key = "local") { Text("Saved on this device · available offline as catalog metadata", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
