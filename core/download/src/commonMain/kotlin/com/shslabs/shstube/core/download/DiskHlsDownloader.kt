@@ -109,9 +109,11 @@ internal class DiskHlsDownloader(
                     append(file, output)
                     file.delete()
                 }
+                var window = configured.coerceIn(1, TransferBudget.connections())
                 while (done < playlist.segments.size) {
                     currentCoroutineContext().ensureActive()
-                    val width = configured.coerceIn(1, TransferBudget.connections())
+                    val width = minOf(window, TransferBudget.connections())
+                    val congested = java.util.concurrent.atomic.AtomicBoolean()
                     val batch = playlist.segments.subList(done, minOf(done + width, playlist.segments.size))
                     segmentProgress.clear()
                     committed.set(offset)
@@ -119,12 +121,14 @@ internal class DiskHlsDownloader(
                     val results = coroutineScope {
                         batch.mapIndexed { i, seg -> async {
                             File(directory, "$i.segment").also { file ->
-                                segment(seg, headers, file, keys, keyLock, p) { bytes, size, active ->
+                                segment(seg, headers, file, keys, keyLock, p, onCongestion = { congested.set(true) }) { bytes, size, active ->
                                     activity(batchStart + i, bytes, size, active)
                                 }
                             }
                         } }.awaitAll()
                     }
+                    // Keep successful segments; reduce the following batch once for simultaneous retries.
+                    window = if (congested.get()) maxOf(1, width / 2) else minOf(width + 1, configured.coerceAtLeast(1))
                     for (file in results) {
                         append(file, output)
                         done++
@@ -169,6 +173,7 @@ internal class DiskHlsDownloader(
     private suspend fun segment(
         seg: HlsPlaylist.Segment, headers: Map<String, String>, target: File,
         keys: MutableMap<String, ByteArray>, keyLock: kotlinx.coroutines.sync.Mutex, progress: TaskProgress,
+        onCongestion: () -> Unit = {},
         activity: (Long, Long, Boolean) -> Unit,
     ) {
         val key = seg.key
@@ -176,7 +181,7 @@ internal class DiskHlsDownloader(
             val keyUrl = key.url
             if (key.method != "AES-128" || keyUrl == null) throw IOException("This video is DRM-protected and can't be downloaded")
             keyLock.withLock {
-                keys[keyUrl] ?: ParallelHttpDownloader.retry {
+                keys[keyUrl] ?: ParallelHttpDownloader.retry(onCongestion = onCongestion) {
                     transfers.withPermit {
                         transport.execute(ParallelHttpDownloader.request(keyUrl, headers)) { response ->
                             if (!response.isSuccessful) throw HttpStatusException(response.code)
@@ -195,7 +200,7 @@ internal class DiskHlsDownloader(
                 }
             }
         }
-        ParallelHttpDownloader.retry {
+        ParallelHttpDownloader.retry(onCongestion = onCongestion) {
             transfers.withPermit {
                 var downloaded = 0L
                 var expected = -1L

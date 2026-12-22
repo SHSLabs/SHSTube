@@ -272,14 +272,17 @@ internal class ParallelHttpDownloader(
         private fun IOException.transientConnection() = this is java.net.SocketException || this is java.net.SocketTimeoutException ||
             this is java.io.EOFException || message == "Connection closed early" || this is HttpStatusException && code in setOf(408, 429, 503)
 
-        suspend fun <T> retry(adaptive: Boolean = false, block: suspend () -> T): T {
+        suspend fun <T> retry(adaptive: Boolean = false, onCongestion: () -> Unit = {}, block: suspend () -> T): T {
             var attempt = 0
             while (true) {
                 currentCoroutineContext().ensureActive()
                 try { return block() } catch (e: IOException) {
                     currentCoroutineContext().ensureActive()
                     val fatal = e is RangeRejected || e is HttpStatusException && e.code in 400..499 && e.code !in setOf(408, 429)
-                    if (adaptive && e.transientConnection()) throw e
+                    if (e.transientConnection()) {
+                        if (adaptive) throw e
+                        onCongestion()
+                    }
                     if (fatal || attempt >= 5 || e.message?.contains("ENOSPC") == true || e.message?.contains("No space left") == true) throw e
                     delay(minOf(15_000L, 500L shl attempt++) + Random.nextLong(250))
                 }
