@@ -43,8 +43,23 @@ internal class OnlineAudioResolver(
 ) : ResolvingDataSource.Resolver {
     private val streams = ConcurrentHashMap<String, Pair<Long, String>>()
 
+    /** Retain an expired marker so Retry also bypasses the repository's shorter details cache. */
+    fun invalidate(uri: Uri?) {
+        val page = uri?.let(OnlineAudio::pageUrl) ?: return
+        for (saver in listOf(true, false)) streams.replace("$saver:$page", 0L to "")
+    }
+
     override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
         val page = OnlineAudio.pageUrl(dataSpec.uri) ?: return dataSpec
+        return try { resolve(dataSpec, page) }
+        catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw java.io.InterruptedIOException("Song lookup interrupted")
+        } catch (failure: IOException) { throw failure }
+        catch (failure: Exception) { throw IOException("Could not resolve song", failure) }
+    }
+
+    private fun resolve(dataSpec: DataSpec, page: String): DataSpec {
         val id = com.shslabs.shstube.core.common.Urls.youtubeVideoId(page)
         val local = id?.let { runBlocking { files.lookup(MusicKey(MusicSource.YOUTUBE, it)) } }
         if (local is MusicLocalFile.Available) return dataSpec.withUri(Uri.parse(local.uri))
@@ -52,7 +67,7 @@ internal class OnlineAudioResolver(
         val key = "$saver:$page"
         val now = System.currentTimeMillis()
         // Stream links last about six hours; a cached one is reused only well within that.
-        val cached = streams[key]?.takeIf { now - it.first < STREAM_TTL_MS }?.second
+        val cached = streams[key]?.takeIf { it.second.isNotBlank() && now - it.first in 0L until STREAM_TTL_MS }?.second
         val url = cached ?: runBlocking { lookUp(page, refresh = streams.containsKey(key)) ?: run { delay(1500); lookUp(page, refresh = true) } }
             ?.let { d ->
                 val audio = d.options.filter { it.kind == FormatKind.AUDIO && !it.extractAudio && it.protocol == StreamProtocol.HTTP && it.bitrate > 0 }
@@ -65,8 +80,9 @@ internal class OnlineAudioResolver(
     }
 
     /** One try (a phone's network often fails a single lookup, so the caller tries twice). */
-    private suspend fun lookUp(page: String, refresh: Boolean) = runCatching { media().details(page, forceRefresh = refresh) }
-        .onFailure { android.util.Log.w("OnlineAudio", "Song lookup failed: $it") }.getOrNull()
+    private suspend fun lookUp(page: String, refresh: Boolean) = try { media().details(page, forceRefresh = refresh) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
 
     private companion object {
         const val STREAM_TTL_MS = 3 * 60 * 60 * 1000L

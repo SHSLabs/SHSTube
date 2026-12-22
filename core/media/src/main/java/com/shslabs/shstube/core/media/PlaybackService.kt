@@ -41,6 +41,7 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var notificationProvider: PlaybackNotificationProvider
+    private lateinit var onlineAudio: OnlineAudioResolver
     private val notificationHandler = Handler(Looper.getMainLooper())
     private val notificationTick = object : Runnable {
         override fun run() {
@@ -52,6 +53,10 @@ class PlaybackService : MediaSessionService() {
         }
     }
     private val notificationListener = object : Player.Listener {
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            onlineAudio.invalidate(exo?.currentMediaItem?.localConfiguration?.uri)
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             notificationHandler.removeCallbacks(notificationTick)
             if (PlaybackNotificationProvider.isPlaybackRequested(player)) {
@@ -73,12 +78,12 @@ class PlaybackService : MediaSessionService() {
             .setUserAgent(USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
         // Songs queued by page address get their stream when the player reaches them (see OnlineAudio).
+        onlineAudio = OnlineAudioResolver(
+            org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicLocalFiles::class.java),
+            org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.SettingsRepository::class.java),
+        ) { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java) }
         val legacyDataSource = ResolvingDataSource.Factory(
-            DefaultDataSource.Factory(this, ChunkedHttpDataSource.Factory(http)),
-            OnlineAudioResolver(
-                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.music.MusicLocalFiles::class.java),
-                org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.SettingsRepository::class.java),
-            ) { org.koin.java.KoinJavaComponent.get(com.shslabs.shstube.core.data.MediaRepository::class.java) },
+            DefaultDataSource.Factory(this, ChunkedHttpDataSource.Factory(http)), onlineAudio,
         )
         val dataSource = MusicDataSourceFactory(legacyDataSource) {
             MusicStreamResolver(
