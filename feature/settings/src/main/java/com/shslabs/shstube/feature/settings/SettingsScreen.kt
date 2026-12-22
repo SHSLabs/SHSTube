@@ -44,6 +44,7 @@ class SettingsActions(
     val appManager: () -> Unit,
     val region: () -> Unit,
     val about: () -> Unit,
+    val crashLog: () -> Unit,
 )
 
 @Composable
@@ -185,6 +186,8 @@ fun SettingsScreen(actions: SettingsActions) {
                     }
                     RowDivider()
                     NavRow(QtIcons.Downloading, "Check for updates", updateSummary) { updates.checkOrShow() }
+                    RowDivider()
+                    NavRow(QtIcons.Error, "Crash log", "Reports saved on this phone", onClick = actions.crashLog)
                     RowDivider()
                     NavRow(QtIcons.Info, "About", trailing = "v" + appVersion(context), onClick = actions.about)
                 }

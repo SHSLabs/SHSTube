@@ -13,6 +13,10 @@ We **never** send the URLs you visit or download, video titles, search terms, fi
 
 You can turn both off at any time in **Settings → Privacy**. Builds made from source without a Firebase configuration collect nothing.
 
+## Crash log on your phone
+
+The app keeps its last 10 crash reports (**Settings → Info → Crash log**). Error messages in them can mention file names or addresses. They stay on your device, outside backups, and leave it only if you copy or share one.
+
 ## Network requests
 
 To work, the app talks directly to the sites you use (YouTube, the pages you open in the browser, the media servers they point to)

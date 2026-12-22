@@ -196,12 +196,17 @@ fun LevelPill(level: Float, icon: ImageVector, modifier: Modifier = Modifier) {
 @Composable
 fun VideoStrip(queue: List<GalleryMedia>, current: Int, state: LazyListState, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     LaunchedEffect(current) { if (current >= 0) state.animateScrollToItem(current) }
+    // The queue can hold the same video twice ("Add to queue"), and lazy lists crash on a repeated key.
+    val keys = remember(queue) {
+        val seen = HashMap<Long, Int>()
+        queue.map { m -> "${m.id}:${seen.merge(m.id, 1) { a, b -> a + b }}" }
+    }
     LazyRow(
         modifier, state,
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(queue, key = { _, m -> m.id }) { i, media ->
+        itemsIndexed(queue, key = { i, _ -> keys[i] }) { i, media ->
             Box(
                 Modifier.width(85.dp).height(47.dp)
                     .then(

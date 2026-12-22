@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -47,14 +48,15 @@ class PlaybackService : MediaSessionService() {
             val current = session ?: return
             if (!PlaybackNotificationProvider.isPlaybackRequested(current.player)) return
             // Position does not emit Player events; refresh the custom timestamps and white thumb.
-            onUpdateNotification(current, PlaybackNotificationProvider.isPlaybackRequested(current.player))
+            triggerNotificationUpdate()
             notificationHandler.postDelayed(this, NOTIFICATION_UPDATE_MS)
         }
     }
     private val notificationListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             notificationHandler.removeCallbacks(notificationTick)
-            if (PlaybackNotificationProvider.isPlaybackRequested(player)) {
+            // Android 13+ draws its own media controls from the session, so the custom card needs no ticking there.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && PlaybackNotificationProvider.isPlaybackRequested(player)) {
                 notificationHandler.postDelayed(notificationTick, NOTIFICATION_UPDATE_MS)
             }
         }
@@ -160,12 +162,16 @@ class PlaybackService : MediaSessionService() {
                     mediaSession: MediaSession,
                     controller: MediaSession.ControllerInfo,
                     mediaItems: MutableList<MediaItem>,
-                ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(
-                    mediaItems.map { item ->
-                        val uri = item.requestMetadata.mediaUri ?: item.localConfiguration?.uri
+                ): ListenableFuture<MutableList<MediaItem>> {
+                    val playable = mediaItems.mapNotNull { item ->
+                        val uri = item.requestMetadata.mediaUri ?: item.localConfiguration?.uri ?: return@mapNotNull null
                         item.buildUpon().setUri(uri).setSubtitleConfigurations(subtitlesOf(item)).build()
-                    }.toMutableList(),
-                )
+                    }
+                    // The service is open to other apps (Android Auto, voice commands): a request with no address (a search
+                    // or an id) is refused instead of crashing the player.
+                    return if (playable.size == mediaItems.size) Futures.immediateFuture(playable.toMutableList())
+                    else Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to play without an address"))
+                }
             })
             .build()
     }
@@ -196,7 +202,7 @@ class PlaybackService : MediaSessionService() {
             }
             PlaybackNotificationProvider.ACTION_EXPAND -> {
                 notificationProvider.expanded = !notificationProvider.expanded
-                if (current != null) onUpdateNotification(current, PlaybackNotificationProvider.isPlaybackRequested(current.player))
+                triggerNotificationUpdate()
             }
             PlaybackNotificationProvider.ACTION_SEEK -> player?.let {
                 val duration = it.duration
@@ -204,7 +210,7 @@ class PlaybackService : MediaSessionService() {
                     intent.getStringExtra(PlaybackNotificationProvider.EXTRA_MEDIA_ID) == it.currentMediaItem?.mediaId
                 ) {
                     it.seekTo(intent.getLongExtra(PlaybackNotificationProvider.EXTRA_POSITION, 0).coerceIn(0, duration))
-                    if (current != null) onUpdateNotification(current, PlaybackNotificationProvider.isPlaybackRequested(current.player))
+                    triggerNotificationUpdate()
                 }
             }
             else -> return super.onStartCommand(intent, flags, startId)
@@ -232,13 +238,14 @@ class PlaybackService : MediaSessionService() {
             player.removeListener(notificationListener)
         }
         exo = null
-        preloader?.release()
-        preloader = null
         session?.run {
             player.release()
             release()
         }
         session = null
+        // After the player: it quits the playback thread the player releases itself on (else its decoders leak).
+        preloader?.release()
+        preloader = null
         super.onDestroy()
     }
 
