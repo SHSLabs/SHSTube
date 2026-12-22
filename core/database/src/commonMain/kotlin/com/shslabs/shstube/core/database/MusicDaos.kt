@@ -74,7 +74,9 @@ interface MusicDao {
     @Query("DELETE FROM music_recent_searches") suspend fun clearSearches()
     @Upsert suspend fun saveQueue(row: PlaybackQueueSnapshotEntity)
     @Query("SELECT * FROM playback_queue_snapshot WHERE id = 1") suspend fun queue(): PlaybackQueueSnapshotEntity?
-    @Query("SELECT trackKey FROM music_tracks WHERE sourcePage = :url LIMIT 1") suspend fun keyForSource(url: String): String?
+    // YouTube pages use the regular video/audio extractor and have no provider file intent.
+    @Query("SELECT trackKey FROM music_tracks WHERE sourcePage = :url AND provider != 'YOUTUBE' LIMIT 1")
+    suspend fun providerFileKey(url: String): String?
     @Query("SELECT * FROM music_download_links WHERE id = :id") suspend fun intentById(id: Long): MusicDownloadLinkEntity?
     @Query("SELECT * FROM music_download_links WHERE downloadId = :id") suspend fun downloadLink(id: Long): MusicDownloadLinkEntity?
     @Query("SELECT d.* FROM downloads d JOIN music_download_links l ON d.id = l.downloadId WHERE l.trackKey = :key AND d.deletedAt = 0 AND d.inVault = 0 ORDER BY l.requestedAt DESC")

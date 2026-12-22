@@ -47,7 +47,7 @@ class MusicDownloadGate(
     internal suspend fun validate(request: DownloadRequest): Long? {
         val marker = request.headers[MUSIC_INTENT_HEADER]
         if (marker == null) {
-            if (music.keyForSource(request.pageUrl.orEmpty()) != null || music.keyForSource(request.url) != null)
+            if (music.providerFileKey(request.pageUrl.orEmpty()) != null || music.providerFileKey(request.url) != null)
                 throw IOException("Open this provider recording in Music to check current download rights")
             return null
         }
@@ -73,7 +73,7 @@ class MusicDownloadGate(
         val link = linked ?: markerId?.let { music.intentById(it) }
         if (link == null) {
             if (markerId != null || headers(entity).containsKey(MUSIC_INTENT_HEADER) ||
-                music.keyForSource(entity.pageUrl.orEmpty()) != null || music.keyForSource(entity.url) != null)
+                music.providerFileKey(entity.pageUrl.orEmpty()) != null || music.providerFileKey(entity.url) != null)
                 throw IOException("Music download intent is missing; check recording rights in Music")
             return null
         }
@@ -124,7 +124,11 @@ class MusicDownloadGate(
             throw IOException("No permission for the selected recording file")
         return decision
     }
-    fun tasks(key: MusicKey): Flow<List<DownloadTask>> = music.downloadTasks(key.encoded()).map { tasks -> tasks.map { it.asModel() } }
+    fun tasks(key: MusicKey): Flow<List<DownloadTask>> {
+        val tasks = if (key.source == MusicSource.YOUTUBE) downloads.songTasks("https://www.youtube.com/watch?v=${key.id}")
+            else music.downloadTasks(key.encoded())
+        return tasks.map { rows -> rows.map { it.asModel() } }
+    }
 }
 
 /** Uses the existing task state machine; rights are checked again by the engine before each run. */

@@ -103,6 +103,33 @@ class MusicDownloadCoordinatorTest {
         override fun close() = db.close()
     }
 
+    @Test fun queuedYouTubeSongUsesTheExtractorAndOnlyCompletePublicAudioForOfflinePlayback() = runBlocking {
+        Fixture().use { f ->
+            val song = MusicKey(MusicSource.YOUTUBE, "dQw4w9WgXcQ")
+            val page = "https://www.youtube.com/watch?v=${song.id}"
+            f.music.upsertTrack(MusicTrackEntity(song.encoded(), "YOUTUBE", song.encoded(), "Song", null, page, null, "{}", 1, 0))
+            val url = "https://example.org/audio"
+            assertNull(f.gate.validate(DownloadRequest("Song", url, ext = "mp3", mimeType = "audio/mpeg", pageUrl = page)))
+            val audio = f.task().copy(pageUrl = page, url = url, sourceHost = "www.youtube.com")
+            val id = f.downloads.insert(audio)
+            assertNull(f.gate.refresh(audio.copy(id = id)))
+            val files = MusicLocalFiles(f.music, f.downloads)
+            val file = File(audio.filePath).apply { writeText("audio") }
+            val done = audio.copy(status = DownloadStatus.COMPLETED)
+            f.downloads.insert(done.copy(inVault = true))
+            f.downloads.insert(done.copy(deletedAt = 2))
+            f.downloads.insert(done.copy(clipEndMs = 1_000))
+            f.downloads.insert(done.copy(type = ContentType.VIDEO))
+            f.downloads.insert(done.copy(pageUrl = page + "2"))
+            assertEquals(listOf(id), f.gate.tasks(song).first().map { it.id })
+            assertEquals(MusicLocalFile.None, files.lookup(song))
+            f.downloads.update(done.copy(id = id))
+            assertEquals(MusicLocalFile.Available(file.toURI().toString()), files.lookup(song))
+            assertTrue(file.delete())
+            assertEquals(MusicLocalFile.None, files.lookup(song))
+        }
+    }
+
     @Test fun doubleTapRetryAndRightsRevocationStayOnTheExistingTaskStateMachine() = runBlocking {
         Fixture().use { f ->
             val ids = (1..8).map { async { f.coordinator.enqueue(track) } }.awaitAll()
