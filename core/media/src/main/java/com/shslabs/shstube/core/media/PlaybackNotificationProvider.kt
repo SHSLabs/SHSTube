@@ -85,7 +85,9 @@ internal class PlaybackNotificationProvider(private val context: Context) : Medi
             setOnClickPendingIntent(R.id.playback_stop, action(ACTION_STOP))
             setImageViewResource(R.id.playback_toggle, if (player.playWhenReady) androidx.media3.session.R.drawable.media3_icon_pause else androidx.media3.session.R.drawable.media3_icon_play)
             setContentDescription(R.id.playback_toggle, context.getString(if (player.playWhenReady) R.string.playback_pause else R.string.playback_play))
-            setFloat(R.id.playback_next, "setAlpha", if (player.hasNextMediaItem()) 1f else 0.5f)
+            // Not View.setAlpha: RemoteViews only allows it from Android 12, and a notification that can't be shown
+            // makes the system crash the app. ImageView.setImageAlpha works on every version.
+            setInt(R.id.playback_next, "setImageAlpha", if (player.hasNextMediaItem()) 255 else 128)
             setViewVisibility(R.id.playback_seek_container, if (duration == null) View.GONE else View.VISIBLE)
             if (duration != null) {
                 setImageViewBitmap(R.id.playback_seek_image, seekBitmap(position.toDouble() / duration))

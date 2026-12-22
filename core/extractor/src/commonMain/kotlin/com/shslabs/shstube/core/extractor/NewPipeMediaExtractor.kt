@@ -36,6 +36,7 @@ import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -200,7 +201,7 @@ class NewPipeMediaExtractor(
         val progressive = info.videoStreams.filter { it.isUrl && !it.isVideoOnly }
         val bestProgressive = progressive.filter { it.format == NpFormat.MPEG_4 }.maxByOrNull { it.height }
             ?: progressive.maxByOrNull { it.height }
-        val bestAudio = info.audioStreams.filter { it.isUrl }.bestM4a()
+        val bestAudio = info.audioStreams.filter { it.isUrl }.originalTracks().bestM4a()
         val item = MediaItem(
             url = info.url,
             title = info.name,
@@ -258,7 +259,7 @@ class NewPipeMediaExtractor(
 
     private fun buildOptions(info: StreamInfo): List<DownloadOption> {
         val options = mutableListOf<DownloadOption>()
-        val audios = info.audioStreams.filter { it.isUrl }
+        val audios = info.audioStreams.filter { it.isUrl }.originalTracks()
         val m4a = audios.filter { it.format == NpFormat.M4A }.sortedBy { it.averageBitrate }
         val opus = audios.filter { it.format == NpFormat.WEBMA || it.format == NpFormat.WEBMA_OPUS || it.format == NpFormat.OPUS }.sortedBy { it.averageBitrate }
         m4a.lastOrNull()?.let { options += it.toOption("Fast", "M4A (${it.kbps()}K), best for mobile play", null) }
@@ -294,11 +295,12 @@ class NewPipeMediaExtractor(
             }
         }
         byHeight.values.sortedBy { it.height }.forEach { options += it }
-        return options
+        // The download sheet keys its rows by id.
+        return options.distinctBy { it.id }
     }
 
     private fun AudioStream.toOption(title: String, info: String, label: String?) = DownloadOption(
-        id = "a$itag$averageBitrate${format?.suffix}",
+        id = "a$itag$averageBitrate${format?.suffix}${audioTrackId.orEmpty()}",
         kind = FormatKind.AUDIO,
         title = title,
         info = info,
@@ -348,6 +350,15 @@ class NewPipeMediaExtractor(
             },
         )
     }
+
+    /**
+     * YouTube videos can carry dubbed and described audio tracks next to the original, all with the same formats: keep
+     * the original, else anything that isn't a dub. Unfiltered, playback could pick a dubbed language.
+     */
+    private fun List<AudioStream>.originalTracks(): List<AudioStream> =
+        filter { it.audioTrackType == AudioTrackType.ORIGINAL }.ifEmpty {
+            filter { it.audioTrackType != AudioTrackType.DUBBED && it.audioTrackType != AudioTrackType.DESCRIPTIVE }.ifEmpty { this }
+        }
 
     private fun AudioStream.kbps() = averageBitrate.takeIf { it > 0 } ?: (bitrate / 1000)
     private fun AudioStream.size(): Long = itagItem?.contentLength?.takeIf { it > 0 } ?: -1

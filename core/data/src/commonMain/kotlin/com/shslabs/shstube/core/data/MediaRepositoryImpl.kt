@@ -15,7 +15,7 @@ internal class MediaRepositoryImpl(
     private val detailsCache = com.shslabs.shstube.core.common.RequestCache<String, VideoDetails>(30)
 
 
-    override suspend fun suggestions(query: String) = extractor.suggestions(query)
+    override suspend fun suggestions(query: String) = extractor.suggestions(query).distinct()
     // YouTube sometimes lists the same video twice in one page; the lists key items by URL, so duplicates go here.
     override suspend fun search(query: String, filter: SearchFilter, page: Any?) = extractor.search(query, filter, page).distinct()
     override suspend fun trending(page: Any?) = extractor.trending(page).distinct()

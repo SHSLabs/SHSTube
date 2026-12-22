@@ -76,6 +76,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Crash report screen, in its own process so it can show over an app that just crashed. -->
+        <activity
+            android:name=".crash.CrashActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:taskAffinity="${applicationId}.crash"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.SHSTube" />
+
         <!-- Appears in every app's share sheet; shows the format picker on top of that app. -->
         <activity
             android:name=".share.ShareActivity"

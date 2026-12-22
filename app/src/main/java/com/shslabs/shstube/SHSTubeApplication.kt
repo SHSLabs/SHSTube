@@ -1,6 +1,10 @@
 package com.shslabs.shstube
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Intent
+import android.os.Build
+import android.util.Log
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -9,10 +13,14 @@ import coil3.video.VideoFrameDecoder
 import com.shslabs.shstube.core.data.LibraryRepository
 import com.shslabs.shstube.core.analytics.Analytics
 import com.shslabs.shstube.core.analytics.analyticsModule
+import com.shslabs.shstube.core.common.CrashReports
+import com.shslabs.shstube.crash.CrashActivity
 import com.shslabs.shstube.core.data.SettingsRepository
 import com.shslabs.shstube.core.data.dataModule
 import com.shslabs.shstube.core.extractor.NewPipeMediaExtractor
 import com.shslabs.shstube.core.extractor.detectCountry
+import java.io.File
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.shslabs.shstube.core.download.DownloadManager
@@ -32,10 +40,17 @@ import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 
 class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // A startup chore that fails (a full disk, a broken engine) is reported, not a reason to close the app.
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+        Log.w("SHSTube", "Startup task failed", e)
+        runCatching { get<Analytics>().recordError(e.withoutMessages()) }
+    })
 
     override fun onCreate() {
         super.onCreate()
+        // The crash screen runs in a process of its own: it only shows the saved report and must not start the app.
+        if (isCrashProcess()) return
+        CrashReports.install(this, ::showCrashScreen)
         startKoin {
             androidContext(this@SHSTubeApplication)
             modules(analyticsModule, updateModule, dataModule, downloadModule, mediaModule, downloadSheetModule, ytDlpModule)
@@ -78,6 +93,24 @@ class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
                 get<NewPipeMediaExtractor>().setRegion(java.util.Locale.getDefault().language.ifBlank { "en" }, country)
             }
         }
+    }
+
+    /** For crash reporting: messages can name files or addresses, which are never sent (PRIVACY.md). */
+    private fun Throwable.withoutMessages(depth: Int = 0): Throwable =
+        RuntimeException(javaClass.name, cause?.takeIf { depth < 5 }?.withoutMessages(depth + 1))
+            .also { it.stackTrace = stackTrace }
+
+    private fun showCrashScreen() {
+        // Only over the app itself: a crash in the background is offered on the next open instead.
+        val state = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+        if (state.importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
+        startActivity(Intent(this, CrashActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+    }
+
+    private fun isCrashProcess(): Boolean {
+        val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Application.getProcessName()
+        else runCatching { File("/proc/self/cmdline").readText().substringBefore('\u0000') }.getOrDefault("")
+        return name.endsWith(":crash")
     }
 
     override fun newImageLoader(context: PlatformContext) = ImageLoader.Builder(context)

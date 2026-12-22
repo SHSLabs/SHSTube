@@ -68,6 +68,7 @@ const val GALLERY_AUDIOS = Long.MIN_VALUE + 3
 @Serializable data object ThemeSettingsRoute
 @Serializable data object LanguageRoute
 @Serializable data object AboutRoute
+@Serializable data object CrashLogRoute
 
 // Tools
 @Serializable data object RecycleBinRoute

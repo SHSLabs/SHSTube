@@ -74,6 +74,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import com.shslabs.shstube.feature.settings.AboutScreen
+import com.shslabs.shstube.feature.settings.CrashLogScreen
 import com.shslabs.shstube.feature.settings.MeScreen
 import com.shslabs.shstube.feature.settings.DownloadSettingsScreen
 import com.shslabs.shstube.feature.settings.NotificationSettingsScreen
@@ -380,6 +381,7 @@ fun AppNavHost(nav: NavHostController) {
                         appManager = { nav.navigate(AppManagerRoute) },
                         region = { nav.navigate(LanguageRoute) },
                         about = { nav.navigate(AboutRoute) },
+                        crashLog = { nav.navigate(CrashLogRoute) },
                     ),
                 )
             }
@@ -395,6 +397,7 @@ fun AppNavHost(nav: NavHostController) {
             composable<ThemeSettingsRoute> { ThemeSettingsScreen(nav::popBackStack) }
             composable<LanguageRoute> { RegionScreen(nav::popBackStack) }
             composable<AboutRoute> { AboutScreen(nav::popBackStack) }
+            composable<CrashLogRoute> { CrashLogScreen({ nav.popBackStack() }) }
             composable<RecycleBinRoute> { RecycleBinScreen(nav::popBackStack, onHistory = { nav.navigate(DeletedHistoryRoute) }) }
             composable<DeletedHistoryRoute> { DeletedHistoryScreen(nav::popBackStack) }
             composable<VaultRoute> { VaultScreen(nav::popBackStack, onOpenPlayer = { nav.navigate(PlayerRoute) { launchSingleTop = true } }) }

@@ -89,6 +89,8 @@ internal class MediaStoreGalleryRepository(context: Context, private val downloa
             val progressive = state.value == null
             val all = ArrayList<GalleryMedia>(state.value?.items?.size ?: FIRST_PAGE)
             val names = HashMap<Long, String>()
+            // A file added between two pages shifts them, repeating a row; lazy grids crash on a repeated id.
+            val ids = HashSet<Long>()
             var offset = 0
             var pageSize = FIRST_PAGE
             while (true) {
@@ -96,7 +98,7 @@ internal class MediaStoreGalleryRepository(context: Context, private val downloa
                 // No permission (SecurityException) or a provider error ends the list where it is.
                 val page = try { queryPage(offset, pageSize, names) } catch (e: RuntimeException) { emptyList<GalleryMedia>() to true }
                 ensureActive()
-                all.addAll(page.first)
+                page.first.filterTo(all) { ids.add(it.id) }
                 val done = page.second || page.first.size < pageSize
                 if (progressive || done) state.value = GalleryLibrary(ArrayList(all), complete = done)
                 if (done) break

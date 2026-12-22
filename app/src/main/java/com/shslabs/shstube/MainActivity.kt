@@ -28,11 +28,13 @@ import com.shslabs.shstube.core.designsystem.MotionTokens
 import com.shslabs.shstube.core.downloadsheet.DownloadSheetController
 import com.shslabs.shstube.core.media.PlayerController
 import com.shslabs.shstube.core.model.AppSettings
+import com.shslabs.shstube.core.navigation.CrashLogRoute
 import com.shslabs.shstube.core.navigation.DownloadingRoute
 import com.shslabs.shstube.core.navigation.LibraryRoute
 import com.shslabs.shstube.core.navigation.PlayerRoute
 import com.shslabs.shstube.core.update.UpdateManager
 import com.shslabs.shstube.core.update.UpdatePrompt
+import com.shslabs.shstube.crash.CrashNotice
 import com.shslabs.shstube.navigation.AppNavHost
 import com.shslabs.shstube.player.FloatingPlayerActivity
 import com.shslabs.shstube.core.navigation.VideoRoute
@@ -117,6 +119,7 @@ class MainActivity : ComponentActivity() {
                 androidx.activity.compose.BackHandler { moveTaskToBack(true) }
                 AppNavHost(nav)
                 UpdatePrompt()
+                CrashNotice(onView = { nav.navigate(CrashLogRoute) { launchSingleTop = true } })
             }
             LaunchedEffect(pendingIntent) {
                 val i = pendingIntent ?: return@LaunchedEffect

@@ -776,7 +776,8 @@ private fun pipParams(activity: Activity, ratio: Float, playing: Boolean, autoEn
         Icon.createWithResource(activity, icon), title, title,
         PendingIntent.getBroadcast(activity, code, Intent(action).setPackage(activity.packageName), PendingIntent.FLAG_IMMUTABLE),
     )
-    val r = if (ratio > 0f) ratio.coerceIn(1 / 2.39f, 2.39f) else 16f / 9f
+    // Android's limits are 1:2.39 and 2.39:1; 0.42, not 1/2.39, so rounding to thousandths can't fall below them.
+    val r = if (ratio > 0f) ratio.coerceIn(0.42f, 2.39f) else 16f / 9f
     return PictureInPictureParams.Builder()
         .setAspectRatio(Rational((r * 1000).roundToInt(), 1000))
         .setActions(
