@@ -43,7 +43,7 @@ class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
     // A startup chore that fails (a full disk, a broken engine) is reported, not a reason to close the app.
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
         Log.w("SHSTube", "Startup task failed", e)
-        runCatching { get<Analytics>().recordError(e) }
+        runCatching { get<Analytics>().recordError(e.withoutMessages()) }
     })
 
     override fun onCreate() {
@@ -94,6 +94,11 @@ class SHSTubeApplication : Application(), SingletonImageLoader.Factory {
             }
         }
     }
+
+    /** For crash reporting: messages can name files or addresses, which are never sent (PRIVACY.md). */
+    private fun Throwable.withoutMessages(depth: Int = 0): Throwable =
+        RuntimeException(javaClass.name, cause?.takeIf { depth < 5 }?.withoutMessages(depth + 1))
+            .also { it.stackTrace = stackTrace }
 
     private fun showCrashScreen() {
         // Only over the app itself: a crash in the background is offered on the next open instead.
