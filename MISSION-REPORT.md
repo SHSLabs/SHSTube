@@ -113,3 +113,21 @@ Started at `0dd9a3e` on `main`, compared with both `bd89b83` (v1.3.0) and `16cf7
 * **Test accounting:** across 14 other Gradle test targets, 422 cases passed and one optional `FacebookReaderTest.realPage` skipped without `FB_PAGE`. These are results from separate targeted runs. The last Gradle app XML shows the pre-fix zero-rule failure. After runtime restarts interrupted Gradle, direct JUnit 4.13.2 on its app test classpath, with the changed Android filter, common filter, browser ViewModel and app test recompiled, passed `ApplicationPlaybackTest` in 49.669 s with real transfers enabled. The resulting 423 passing cases span multiple revisions. Rust engine tests passed 2/2 and both Node checks passed separately. Host checks cannot confirm the phone's crash, playback or ad-removal behavior.
 
 The checklist retains 12 WORKS at their stated scope, 113 BROKEN including UNVERIFIED-ON-DEVICE and 3 MISSING: full uBlock Origin enforcement, a separate 32-part torrent scheduler and literal avatar glow. JD's tap-by-tap device checks are in [AUDIT-CHECKLIST.md](AUDIT-CHECKLIST.md#jd-device-test).
+
+### Round 2 debug APKs
+
+The single `:app:assembleDebug` succeeded in 4m 35s (57 tasks executed, 347 up to date). I used `-PappVersionName=1.4.0-dev-round2 -PappVersionCode=2` to distinguish these local debug builds from the prior outputs. Package `com.shslabs.shstube`, minimum API 24, target API 37. The files below are in `app/build/outputs/apk/debug/` and excluded from Git.
+
+**Update warning:** all five share the signing certificate SHA-256 `5f596d2faafca31d2bc3896b2de2f91ba96abb1cc7c5c71233236d130d9ae863`. The prior local universal APK had `21352d19a632d5631d87513c28d642e18d6d64f63aef41161cc8b64ccf50aeb4`. Android will reject a direct update over that build. JD's installed certificate and version code are unknown. Save the crash trace, export a backup and copy downloads separately if possible. If the update is rejected, keep the existing installation and use another device or emulator. No upgrade or data migration has been verified.
+
+|APK|Bytes|SHA-256|
+|---|---:|---|
+|`app-arm64-v8a-debug.apk`|62,929,060|`021ee9cb725c02171d2678d7e1159f8d75e20db2b017dc0797446b06844daa33`|
+|`app-armeabi-v7a-debug.apk`|60,317,780|`36c59c3192e8ad0ea21d750ea0fc41140ca003729209a6761bc54f4efcabb8b5`|
+|`app-universal-debug.apk`|127,654,785|`ae83c9dfe1ceefb8753295ade99ee2eef6e6e1748923a4d37aef5c2858d90fd7`|
+|`app-x86-debug.apk`|61,362,217|`d1d432b783b8697e03a0748d6aa043c64a069bf1c84263d74e61503bfc971eec`|
+|`app-x86_64-debug.apk`|61,595,158|`2bef6a545bf27b216e80927d950927aa44285a4a25290b7a587521fd0d5e13ea`|
+
+* Each passed APK v2 signature verification, `zipalign -c -P 16 4`, ZIP CRC, package/version, ABI and runtime-file checks. All 18 packaged lists matched the decompressed source assets. Notices, licenses and the bundled yt-dlp executable matched the repository files. The universal manifest includes the playback service, media foreground-service and wake-lock permissions and OkHttp initializer. DEX checks found the browser, player, Instagram and filter classes and the Providers and Reduce motion labels.
+* The packaged ARM matchers matched the repository binaries after NDK `llvm-strip --strip-unneeded` (ARM64 3,291,824 bytes; ARMv7 2,165,644). Both exported the install, check and cosmetics JNI methods and had 16 KiB ELF LOAD alignment. x86 and x86_64 use the Kotlin fallback. The 32-bit Python, QuickJS and libtorrent binaries retain 4 KiB LOAD alignment. The build could not strip `libpython.zip.so` on any ABI because it is a ZIP archive; each nested archive passed CRC validation.
+* Other warnings: local Android 37 SDK directory name, two unresolved Compose opt-in markers, redundant Kotlin null checks and Gradle 10 deprecations. This incremental debug assembly did not repeat Round 1's D8 warnings. It provides no release-shrinker or physical-device evidence.
