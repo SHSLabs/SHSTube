@@ -12,6 +12,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 internal fun androidBrowserAdBlockRepository(context: Context): BrowserAdBlockRepository {
+    // Idempotent when AndroidX Startup has already provided the public-suffix asset context.
+    okhttp3.OkHttp.initialize(context)
     val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -22,10 +24,9 @@ internal fun androidBrowserAdBlockRepository(context: Context): BrowserAdBlockRe
         store = AndroidBrowserFilterStore(context),
         compileFilter = NativeFilter::compile,
         bundled = { list ->
+            // Android's asset merger expands *.txt.gz and drops the .gz suffix.
             val file = list.url.substringAfterLast('/')
-            context.assets.open("browser-filters/$file.gz").use { asset ->
-                java.util.zip.GZIPInputStream(asset).bufferedReader(Charsets.UTF_8).use { it.readText() }
-            }
+            context.assets.open("browser-filters/$file").bufferedReader(Charsets.UTF_8).use { it.readText() }
         },
         fetch = { list, cached ->
             val request = Request.Builder().url(list.url).apply {
@@ -54,7 +55,10 @@ internal fun androidBrowserAdBlockRepository(context: Context): BrowserAdBlockRe
             }
         },
         // OkHttp's bundled public-suffix data handles co.uk and private suffixes without a network lookup.
-        siteDomain = { host -> "https://$host/".toHttpUrlOrNull()?.topPrivateDomain() ?: host },
+        siteDomain = { host ->
+            try { "https://$host/".toHttpUrlOrNull()?.topPrivateDomain() ?: host }
+            catch (_: IllegalStateException) { host } // Keep filtering when the suffix asset cannot be read.
+        },
     )
 }
 

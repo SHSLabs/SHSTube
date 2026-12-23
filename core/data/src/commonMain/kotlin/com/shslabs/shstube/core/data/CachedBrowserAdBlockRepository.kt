@@ -132,7 +132,9 @@ internal class CachedBrowserAdBlockRepository(
         if (type == BrowserResourceType.DOCUMENT || type == BrowserResourceType.MEDIA || !state.value.filterPage(pageUrl)) return false
         val host = browserHost(url) ?: return false
         val pageHost = browserHost(initiatorUrl) ?: browserHost(pageUrl) ?: return false
-        return engine.shouldBlock(url, pageHost, type, siteDomain(host) != siteDomain(pageHost))
+        // Brave determines third-party status from its Request. Only the Kotlin matcher needs the PSL lookup.
+        val current = engine
+        return current.shouldBlock(url, pageHost, type, !current.native && siteDomain(host) != siteDomain(pageHost))
     }
 
     override fun pageRules(url: String, tokens: String): String? {

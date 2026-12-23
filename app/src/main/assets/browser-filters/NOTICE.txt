@@ -1,8 +1,8 @@
 SHS Tube offline browser filters, snapshot retrieved 2026-12-22 UTC
 
-These gzip files contain the original UTF-8 filter lists and their upstream
-notices, without edits. They are the source form of the rules. The Android
-browser uses them until it has validated newer copies. License: GNU GPL v3,
+These UTF-8 filter lists include their original upstream notices, without
+edits. They are stored as gzip in the source tree and packaged as text.
+The browser uses them until it has validated newer copies. License: GNU GPL v3,
 included in GPL-3.0.txt. No warranty. The file names match the URLs below.
 
 EasyList and EasyPrivacy: The EasyList authors (https://easylist.to/).
