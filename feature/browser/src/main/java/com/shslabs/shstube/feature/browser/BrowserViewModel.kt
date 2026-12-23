@@ -333,7 +333,9 @@ class BrowserViewModel(
         val page = _ui.value
         val video = page.mainVideo?.takeIf { it.playing && !it.muted } ?: return null
         // A native player started after this page must not be replaced by a stale page report.
-        if (player.state.value.let { it.starting || it.playWhenReady && it.error == null && !it.ended }) return null
+        // Media3 can retain playWhenReady after stop() and clearMediaItems(). An empty
+        // timeline has no native playback to protect, even if that flag is still set.
+        if (player.state.value.let { it.starting || it.current != null && it.playWhenReady && it.error == null && !it.ended }) return null
         val direct = video.sources.firstOrNull { source ->
             val uri = android.net.Uri.parse(source)
             (uri.scheme == "http" || uri.scheme == "https") && !StreamResolver.isSegment(source)

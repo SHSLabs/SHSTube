@@ -242,7 +242,13 @@ class ApplicationPlaybackTest {
         browser.privateSession = true
         assertNull(browser.continueInBackground(false))
         browser.privateSession = false
+        val stopped = player.state.value
+        assertNull(stopped.current)
+        assertFalse(stopped.starting)
+        println("Before browser handoff: empty queue, playWhenReady=${stopped.playWhenReady}")
         val occurrence = checkNotNull(browser.continueInBackground(false))
+        assertNull(browser.continueInBackground(false))
+        browser.onPageReport("main", true, listOf(element), song.title, null)
         assertNull(browser.continueInBackground(false))
         val transferred = checkNotNull(player.state.value.current)
         assertEquals(occurrence, transferred.occurrenceId)
